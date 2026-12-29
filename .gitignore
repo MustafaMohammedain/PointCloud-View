@@ -1,0 +1,15 @@
+/target/
+PointCloud View.exe
+PointCloud View 0.2.0 backup.zip
+Graphics check/
+src/export.rs
+src/copc/
+assets/logo-animation.html
+assets/logo-animated.svg
+*.pdb
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
