@@ -33,5 +33,5 @@ GPL or required LGPL dependencies.
 
 ## Screenshot preview
 
-- `docs/images/preview.png` depicts the **Autzen Stadium** point cloud dataset from PDAL test data
-  (BSD license; not redistributed in this repository).
+- `docs/images/preview.png` depicts the **Autzen Stadium** COPC dataset from Hobu/PDAL public
+  test data (`autzen-classified.copc.laz`, BSD license; not redistributed in this repository).

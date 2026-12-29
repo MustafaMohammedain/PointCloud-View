@@ -19,7 +19,7 @@
   <a href="LICENSE">License</a>
 </p>
 
-![PointCloud View showing the Autzen Stadium point cloud](docs/images/preview.png)
+![PointCloud View streaming the 10.7M-point Autzen Stadium COPC dataset in dark mode](docs/images/preview.png)
 
 ## Get started
 
@@ -92,4 +92,4 @@ without even the implied warranty of merchantability or fitness for a particular
 Sections 15–16 of [LICENSE](LICENSE) for full details. Third-party notices and bundled font
 licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [`assets/fonts/OFL.txt`](assets/fonts/OFL.txt).
 
-Screenshot preview depicts the Autzen Stadium dataset from PDAL test data (BSD license; not redistributed in this repository).
+Screenshot preview depicts the Autzen Stadium COPC dataset from Hobu/PDAL public test data (BSD license; not redistributed in this repository).
