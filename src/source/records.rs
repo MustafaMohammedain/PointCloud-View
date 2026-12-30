@@ -15,8 +15,8 @@ const PIECE: u64 = 4 << 20;
 const LONGEST_LINE: u64 = 1 << 20;
 
 /// Only one of this many points can be kept, given how many there are.
-pub fn thinning(count: u64) -> u32 {
-    count.div_ceil(affordable_points(BUILD_BYTES)).max(1) as u32
+pub fn thinning(count: u64, progress: &Progress) -> u32 {
+    (count.div_ceil(affordable_points(BUILD_BYTES)) as u32).max(progress.thinning())
 }
 
 /// Reads `count` records of `size` bytes from `start` on. `parse` returns nothing for records without a usable point.

@@ -9,7 +9,7 @@ use laz::{DecompressionSelection, LazVlr};
 
 use super::file::{Bytes, PointFile};
 use super::las::{decompress, viewer_fields, LasHeader, Layout, Records};
-use super::{Closest, CloudInfo, PointDetails, PointSource, Tree};
+use super::{Closest, CloudInfo, PointDetails, PointSource, Tree, NO_COLOURS};
 use crate::octree::{Aabb, DecodedNode, HierarchyEntry, RawPoint, VoxelKey};
 use crate::packed::PackedPoint;
 
@@ -62,6 +62,7 @@ impl CopcSource {
             root,
             root_spacing: if c.f64(32) > 0.0 { c.f64(32) } else { half / 64.0 },
             has_rgb: layout.rgb.is_some(),
+            has_lines: layout.rgb.is_none(),
             has_intensity: true,
             has_class: true,
             has_returns: true,
@@ -72,21 +73,37 @@ impl CopcSource {
         };
         let pages = Mutex::new(HashSet::from([page_at]));
         let mut source = Self { file, header, layout, laz, info, wide_rgb: false, tree: RwLock::new(tree), pages };
-        source.wide_rgb = source.has_wide_colours();
+        let coloured;
+        (coloured, source.wide_rgb) = source.look_at_colours();
+        if source.layout.rgb.is_some() && !coloured {
+            source.layout.rgb = None;
+            (source.info.has_rgb, source.info.has_lines) = (false, true);
+            source.info.notes.push(NO_COLOURS.into());
+        }
         Ok(source)
     }
 
-    /// Looks at the first nodes: deciding node by node made single dark nodes light up.
-    fn has_wide_colours(&self) -> bool {
-        let Some(at) = self.layout.rgb else { return false };
+    /// Looks at the first nodes: are there any colours, and do they use all 16 bits? Deciding node by node made single dark
+    /// nodes light up.
+    fn look_at_colours(&self) -> (bool, bool) {
+        let Some(at) = self.layout.rgb else { return (false, false) };
         let mut nodes: Vec<(VoxelKey, HierarchyEntry)> =
             self.tree().iter().filter(|(_, e)| e.point_count > 0).map(|(k, e)| (*k, *e)).collect();
         nodes.sort_unstable_by_key(|(k, _)| *k);
         let only_rgb = DecompressionSelection::base().decompress_rgb();
-        nodes.iter().take(6).any(|(k, e)| {
-            let mut wide = false;
-            self.records(*k, e, only_rgb, |p| wide |= p[at + 1] | p[at + 3] | p[at + 5] != 0).is_ok() && wide
-        })
+        // what can't be read says nothing about colours
+        let (mut read, mut low, mut high) = (0, 0u8, 0u8);
+        for (k, e) in nodes.iter().take(6) {
+            let look = |p: &[u8]| {
+                low |= p[at] | p[at + 2] | p[at + 4];
+                high |= p[at + 1] | p[at + 3] | p[at + 5];
+            };
+            read += self.records(*k, e, only_rgb, look).is_ok() as usize;
+            if high != 0 {
+                break;
+            }
+        }
+        (read == 0 || low | high != 0, high != 0)
     }
 
     fn entry(&self, key: VoxelKey) -> Result<HierarchyEntry> {
@@ -142,7 +159,7 @@ impl PointSource for CopcSource {
             return Ok(Arc::new(DecodedNode::empty(key, &cube)));
         }
         let mut raw: Vec<RawPoint> = Vec::with_capacity((entry.point_count as usize).min(1 << 20));
-        self.records(key, &entry, viewer_fields(), |r| {
+        self.records(key, &entry, viewer_fields(&self.layout), |r| {
             raw.push(RawPoint { pos: self.header.world(self.layout.xyz(r)), attrs: self.layout.attrs(r, self.wide_rgb) })
         })?;
         let spacing = self.info.root_spacing / (1u64 << key.level.clamp(0, 30)) as f64;
@@ -241,6 +258,29 @@ mod tests {
             assert_eq!(d.rgb.unwrap().map(|v| (v >> 8) as u8), p.rgb());
             assert_eq!(d.gps_time, Some(d.pos.x - synthetic::ORIGIN.x));
         }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn empty_colours_are_no_colours() {
+        let path = std::env::temp_dir().join("pcv_copc_black.copc.laz");
+        let mut points = synthetic::scene(20_000);
+        points.iter_mut().for_each(|p| p.rgb = [0; 3]);
+        synthetic::write_copc_points(&path, &points, |i| (i % 3) as i32).unwrap();
+        let src = open(&path, &Progress::default()).unwrap();
+        assert!(!src.info().has_rgb && src.info().has_lines && src.info().notes.len() == 1);
+        assert!(!src.decode(VoxelKey::ROOT).unwrap().has_rgb);
+        // a single coloured point is enough
+        points[0].rgb = [0, 3, 0];
+        synthetic::write_copc_points(&path, &points, |i| (i % 3) as i32).unwrap();
+        assert!(open(&path, &Progress::default()).unwrap().info().has_rgb);
+        std::fs::remove_file(&path).unwrap();
+        // the same for files that are read completely
+        let path = std::env::temp_dir().join("pcv_black.las");
+        points[0].rgb = [0; 3];
+        synthetic::write_las(&path, &points).unwrap();
+        let src = open(&path, &Progress::default()).unwrap();
+        assert!(!src.info().has_rgb && src.info().notes.len() == 1);
         std::fs::remove_file(&path).unwrap();
     }
 

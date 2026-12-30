@@ -5,7 +5,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 
 use glam::DVec3;
 
-use crate::packed::{gap_from_code, Attrs, PackedPoint, QUANT_BITS, QUANT_MAX, QUANT_STEPS};
+use crate::packed::{gap_code, gap_from_code, Attrs, PackedPoint, QUANT_BITS, QUANT_MAX, QUANT_STEPS};
 
 /// Axis-aligned box in world coordinates.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -58,6 +58,11 @@ impl Aabb {
         self.min.cmple(o.max).all() && self.max.cmpge(o.min).all()
     }
 
+    /// Distance to another box, 0 if they touch.
+    pub fn gap(&self, o: &Aabb) -> f64 {
+        (self.min - o.max).max(o.min - self.max).max(DVec3::ZERO).length()
+    }
+
     pub fn contains_box(&self, o: &Aabb) -> bool {
         self.min.cmple(o.min).all() && self.max.cmpge(o.max).all()
     }
@@ -99,6 +104,12 @@ impl VoxelKey {
             y: self.y >> 1,
             z: self.z >> 1,
         })
+    }
+
+    /// The node of a level that this one is in, or itself if it is above.
+    pub fn above(&self, level: i32) -> VoxelKey {
+        let up = (self.level - level).max(0);
+        VoxelKey { level: self.level - up, x: self.x >> up, y: self.y >> up, z: self.z >> up }
     }
 
     /// False for keys that can't exist, as damaged files have them.
@@ -156,6 +167,14 @@ pub struct Block {
 /// Points per block. Points are sorted along a space-filling curve, so a block is a small patch of the cloud.
 pub const BLOCK: usize = 256;
 
+/// With fewer points, an octant can be nothing but dust and birds.
+pub const FEW: u32 = 400;
+
+/// Number of the octant that a place in a node is in.
+pub fn octant(q: [u32; 3]) -> usize {
+    (0..3).fold(0, |o, a| o | ((q[a] >> (QUANT_BITS - 1)) as usize & 1) << a)
+}
+
 /// An octree node, ready for the GPU and for picking.
 #[derive(Debug)]
 pub struct DecodedNode {
@@ -177,6 +196,10 @@ pub struct DecodedNode {
     pub has_rgb: bool,
     /// Points per classification code, only the codes that occur.
     pub classes: Vec<(u8, u32)>,
+    /// Points per octant.
+    pub octants: [u32; 8],
+    /// Places of the points in octants with fewer than `FEW` of them, see `lod::alone`.
+    pub few: Vec<[u32; 3]>,
     /// False when points lay outside the node's cube, so that the cube had to be enlarged.
     pub aligned: bool,
 }
@@ -201,6 +224,8 @@ impl DecodedNode {
             fine_gap: 0.0,
             has_rgb: false,
             classes: Vec::new(),
+            octants: [0; 8],
+            few: Vec::new(),
             aligned: true,
         }
     }
@@ -265,6 +290,7 @@ impl DecodedNode {
         }
         let limit = if spacing.is_finite() && spacing > 0.0 { (spacing / size) as f32 * 1.5 } else { 1.0 };
         let (gap, fine_gap) = measure_gaps(&mut points, limit.min(1.0));
+        mark_single(&mut points, gap, limit.min(1.0));
         let (gap, fine_gap) = (gap * size as f32, fine_gap * size as f32);
 
         let mut lo = [u32::MAX; 3];
@@ -290,11 +316,17 @@ impl DecodedNode {
         let bounds = if points.is_empty() { Aabb::empty() } else { Aabb::new(at(lo), at(hi)) };
 
         let mut histogram = [0u32; 256];
+        let mut octants = [0u32; 8];
         for p in &points {
             histogram[p.class() as usize] += 1;
+            octants[octant(p.q())] += 1;
         }
+        let few = match octants.iter().any(|n| (1..FEW).contains(n)) {
+            true => points.iter().map(|p| p.q()).filter(|q| octants[octant(*q)] < FEW).collect(),
+            false => Vec::new(),
+        };
         let classes = (0u16..256).filter(|&c| histogram[c as usize] > 0).map(|c| (c as u8, histogram[c as usize])).collect();
-        Self { key, origin, size, points, blocks, bounds, gap, fine_gap, has_rgb, classes, aligned: true }
+        Self { key, origin, size, points, blocks, bounds, gap, fine_gap, has_rgb, classes, octants, few, aligned: true }
     }
 }
 
@@ -462,6 +494,41 @@ fn measure_gaps(points: &mut [PackedPoint], limit: f32) -> (f32, f32) {
     (typical, share(0.9).max(typical / 8.0))
 }
 
+/// Finds points that stand by themselves or with a few others, such as the top of a lamp post. A point is drawn as large
+/// as the space around it, so that surfaces look closed. These have much space, but there is nothing to close: they would
+/// only be the largest points of the picture.
+///
+/// Many points with large gaps close to each other are a thinly scanned surface. `usual` is the typical gap of the node,
+/// and `limit` the largest one, both as fractions of it.
+fn mark_single(points: &mut [PackedPoint], usual: f32, limit: f32) {
+    /// Points with large gaps around a point, itself included, from which on they are a surface.
+    const SURFACE: u32 = 8;
+    let code = gap_code(usual);
+    // 1.8 and 1.25 times the usual gap
+    let (large, wide) = (code.saturating_sub(13), code.saturating_sub(5));
+    if points.len() < 3 || !points.iter().any(|p| p.gap_code() <= large) {
+        return;
+    }
+    // Cells of about the largest gap. With the ones next to it, a cell reaches to the points that matter.
+    let bits = (1.0 / (limit * 1.34)).log2().floor().clamp(2.0, 6.0) as u32;
+    let last = (1usize << bits) - 1;
+    let mut cells = vec![0u8; 1 << (3 * bits)];
+    let cell = |p: &PackedPoint| p.q().map(|v| (v >> (QUANT_BITS - bits)) as usize);
+    let slot = |x: usize, y: usize, z: usize| x | y << bits | z << (2 * bits);
+    for p in points.iter().filter(|p| p.gap_code() <= wide) {
+        let [x, y, z] = cell(p);
+        let c = &mut cells[slot(x, y, z)];
+        *c = c.saturating_add(1);
+    }
+    for p in points.iter_mut().filter(|p| p.gap_code() <= large) {
+        let [x, y, z] = cell(p).map(|v| v.saturating_sub(1)..=(v + 1).min(last));
+        let around = |z: usize| -> u32 { y.clone().flat_map(|y| x.clone().map(move |x| (x, y))).map(|(x, y)| cells[slot(x, y, z)] as u32).sum() };
+        if z.map(around).sum::<u32>() < SURFACE {
+            p.set_single();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -471,6 +538,14 @@ mod tests {
         *seed ^= *seed >> 7;
         *seed ^= *seed << 17;
         (*seed >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    #[test]
+    fn boxes_know_their_distance() {
+        let cube = |x: f64, y: f64| Aabb::cube(DVec3::new(x, y, 0.0), 1.0);
+        assert_eq!(cube(0.0, 0.0).gap(&cube(0.5, 0.5)), 0.0);
+        assert_eq!(cube(0.0, 0.0).gap(&cube(4.0, 5.0)), 5.0);
+        assert_eq!(cube(4.0, 5.0).gap(&cube(0.0, 0.0)), 5.0);
     }
 
     #[test]
@@ -564,5 +639,39 @@ mod tests {
         println!("ground {:?} (0.164), pipe {:?} (0.042), node {}", median(2), median(14), node.gap);
         assert!((0.10..0.26).contains(&median(2).1));
         assert!((0.025..0.08).contains(&median(14).1));
+    }
+
+    /// A lamp post and a wire are no surface, thin ground beside something dense is one.
+    #[test]
+    fn single_points_are_found() {
+        let mut seed = 11;
+        let cube = Aabb::cube(DVec3::ZERO, 50.0);
+        for dense in [false, true] {
+            let mut raw = Vec::new();
+            let mut add = |pos: DVec3, class: u8| raw.push(RawPoint { pos, attrs: Attrs { class, ..Default::default() } });
+            // ground with 10 points per m2: 0.32 m apart
+            for _ in 0..25_000 {
+                add(DVec3::new(random(&mut seed) * 50.0, random(&mut seed) * 50.0, 10.0 + random(&mut seed) * 0.03), 2);
+            }
+            // the tops of nine lamps with three points each, 8 m above it
+            for i in 0..27 {
+                let lamp = DVec3::new((i / 9) as f64 * 12.0 + 9.0, (i / 3 % 3) as f64 * 12.0 + 9.0, 18.0);
+                add(lamp + DVec3::new(random(&mut seed), random(&mut seed), random(&mut seed)) * 0.7, 19);
+            }
+            // a wall with 900 points per m2, more points than the ground has
+            for _ in 0..if dense { 45_000 } else { 0 } {
+                add(DVec3::new(20.0 + random(&mut seed) * 10.0, 25.0, 10.0 + random(&mut seed) * 5.0), 6);
+            }
+            let node = DecodedNode::from_raw(VoxelKey::ROOT, &cube, false, 50.0 / 128.0, &raw);
+            let single = |class: u8| {
+                let of: Vec<bool> = node.points.iter().filter(|p| p.class() == class).map(|p| p.is_single()).collect();
+                of.iter().filter(|s| **s).count() as f64 / of.len() as f64
+            };
+            assert!(single(19) > 0.6 && single(2) < 0.002, "{dense}: lamps {}, ground {}, usual gap {}", single(19), single(2), node.gap);
+            assert!(!dense || single(6) == 0.0);
+            // the others have a neighbour close by
+            let largest = node.points.iter().filter(|p| p.class() == 19 && !p.is_single()).map(|p| p.gap() * 50.0).fold(0.0, f32::max);
+            assert!(largest < 1.9 * node.gap, "{largest} {}", node.gap);
+        }
     }
 }

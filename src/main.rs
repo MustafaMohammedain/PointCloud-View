@@ -1,27 +1,36 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod air;
 mod app;
 mod camera;
-mod cloud;
+mod cards;
 mod colour;
-mod findings;
+mod flight;
 mod icons;
+mod layer;
 mod lod;
+mod notes;
 mod octree;
 mod packed;
 mod panels;
 mod picture;
+mod preview;
 mod profile_view;
 mod renderer;
+mod resume;
+mod scan;
 mod settings;
 mod source;
+mod start;
 mod stream;
 mod system;
 mod text;
 mod theme;
 mod tools;
+mod tuner;
 mod view3d;
 mod widgets;
+mod world;
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,7 +46,7 @@ use source::location::Location;
 
 /// Set when the connection to the graphics card is gone. Often the library then ends the program at once.
 static CARD_LOST: AtomicBool = AtomicBool::new(false);
-const CARD_LOST_TEXT: &str = "The connection to the graphics card is lost. That happens when its driver starts again, for example after an update or after a picture that took too long.\n\nPlease start PointCloud View again. If it happens often, set \"Points at once\" in the Display tab to a lower value.";
+const CARD_LOST_TEXT: &str = "The connection to the graphics card is lost. That happens when its driver starts again, for example after an update or after a picture that took too long.\n\nPlease start PointCloud View again. The start page brings the scene back as it was. If it happens often, choose \"My own\" under Detail and lower \"Points at once\".";
 
 /// Texts of a windowed program go nowhere unless it is connected to the console it was started from.
 #[cfg(windows)]
@@ -90,7 +99,7 @@ fn watch_for_crashes() {
         if std::thread::current().name() == Some(stream::THREAD_NAME) {
             return;
         }
-        let text = format!("PointCloud View {}\n{}\n{info}\n", env!("CARGO_PKG_VERSION"), findings::now());
+        let text = format!("PointCloud View {}\n{}\n{info}\n", env!("CARGO_PKG_VERSION"), notes::now());
         let folder = system::settings_folder();
         let _ = std::fs::create_dir_all(&folder);
         let log = folder.join("crash.log");
@@ -114,9 +123,12 @@ fn graphics() -> eframe::egui_wgpu::WgpuConfiguration {
         power_preference: wgpu::PowerPreference::HighPerformance,
         device_descriptor: Arc::new(|adapter| wgpu::DeviceDescriptor {
             label: Some("PointCloud View"),
-            required_features: wgpu::Features::empty(),
+            // the card tells how long it needs, see `tuner.rs`
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
             required_limits: wgpu::Limits {
                 max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d.min(16_384),
+                // for pictures of a very large window
+                max_buffer_size: adapter.limits().max_buffer_size.min(2 << 30).max(wgpu::Limits::default().max_buffer_size),
                 ..Default::default()
             },
             memory_hints: wgpu::MemoryHints::Performance,
@@ -132,7 +144,7 @@ fn main() -> Result<()> {
         Some("--help" | "-h" | "/?") => {
             attach_console();
             println!("PointCloud View {}\n", env!("CARGO_PKG_VERSION"));
-            println!("  \"PointCloud View.exe\" [file, Potree folder or web address]");
+            println!("  \"PointCloud View.exe\" [files, folders or web addresses]");
             println!("  \"PointCloud View.exe\" --info <file, Potree folder or web address>");
             return Ok(());
         }
@@ -144,6 +156,8 @@ fn main() -> Result<()> {
         _ => {}
     }
     watch_for_crashes();
+    // files that are read as a whole take all processors, but not from the window
+    let _ = rayon::ThreadPoolBuilder::new().num_threads(system::cores()).start_handler(|_| system::give_way()).build_global();
 
     let settings = Settings::load();
     const LEAST: [f32; 2] = [900.0, 580.0];
@@ -153,14 +167,13 @@ fn main() -> Result<()> {
             .with_title("PointCloud View")
             .with_inner_size([w, h])
             .with_min_inner_size(LEAST)
-            .with_maximized(settings.maximized)
             .with_drag_and_drop(true)
             .with_icon(icon()),
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: graphics(),
         ..Default::default()
     };
-    let first = args.first().map(|a| Location::parse(a));
+    let first = args.iter().map(|a| Location::parse(a)).collect();
     let run = eframe::run_native("PointCloud View", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, first)))));
     run.map_err(|e| {
         show_error(&format!("PointCloud View could not start.\n\n{e}\n\nIt needs a graphics card with a Vulkan driver. The current drivers from NVIDIA, AMD and Intel contain it. In a remote desktop session it can be missing."));

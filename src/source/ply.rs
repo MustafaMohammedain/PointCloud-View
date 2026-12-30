@@ -221,7 +221,7 @@ pub fn open(file: PointFile, progress: &Progress) -> Result<MemorySource> {
     let vertex = &h.elements[at];
     ensure!(vertex.count > 0, "This file contains no points.");
     let (columns, splat) = Columns::new(vertex)?;
-    let thin = records::thinning(vertex.count);
+    let thin = records::thinning(vertex.count, progress);
     let real = columns.rgb.is_some_and(|c| {
         c.iter().any(|&i| matches!(vertex.properties[i].kind, Some(Kind::F32 | Kind::F64)))
     });
@@ -299,6 +299,7 @@ pub fn open(file: PointFile, progress: &Progress) -> Result<MemorySource> {
         count: if thin == 1 { samples.len() as u64 } else { count },
         thinned: thin,
         has_rgb: columns.rgb.is_some(),
+        has_lines: false,
         has_intensity: columns.intensity.is_some(),
         has_class: columns.class.is_some(),
         crs: crs_beside(&file.location),

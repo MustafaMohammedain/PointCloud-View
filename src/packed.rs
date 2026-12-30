@@ -97,6 +97,18 @@ impl PackedPoint {
         (self.w[3] >> 16) & 0xFF
     }
 
+    /// There is no surface around it whose gaps could be closed, see `octree::mark_single`. The code of a gap as large as
+    /// the node stands for this.
+    #[inline]
+    pub fn set_single(&mut self) {
+        self.w[3] &= 0xFF00_FFFF;
+    }
+
+    #[cfg(test)]
+    pub fn is_single(self) -> bool {
+        self.gap_code() == 0
+    }
+
     /// Distance to the neighbouring points as a fraction of the node's edge length. The shader works it out itself.
     #[cfg(test)]
     pub fn gap(self) -> f32 {
@@ -127,11 +139,11 @@ pub fn gap_from_code(code: u32) -> f32 {
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable, PartialEq)]
 pub struct SceneUniforms {
     pub view_proj: [[f32; 4]; 4],
-    /// width px, height px, smallest point px, largest point px
+    /// width px, height px, size of a point that stands alone, largest point px
     pub viewport: [f32; 4],
     /// px per metre where w is 1, factor from point distance to point size, brightness, fixed point size in px
     pub style: [f32; 4],
-    /// colour mode, adaptive size, round points, 0
+    /// colour mode, adaptive size, round points, hide points that stand alone
     pub flags: [u32; 4],
     /// elevation min, max (relative to the render origin), intensity min, max
     pub range: [f32; 4],
@@ -139,10 +151,13 @@ pub struct SceneUniforms {
     pub clip_min: [f32; 4],
     /// xyz, inverted
     pub clip_max: [f32; 4],
-    /// lowest and highest elevation shown, relative to the render origin; one over the depth range of a parallel view
+    /// lowest and highest elevation shown, relative to the render origin; one over the depth range of a parallel view;
+    /// everything nearer than this is cut off
     pub band: [f32; 4],
     /// one bit for each of the 256 classes
     pub class_mask: [[u32; 4]; 2],
+    /// place of the dividing line from -1 to 1, how often the colour ramp goes up or down, scan angle min, max
+    pub more: [f32; 4],
 }
 
 /// One octree node of the current frame. The shader also uses these to find the finest node around a point.
@@ -155,24 +170,49 @@ pub struct FrameNode {
     pub size: f32,
     /// distance between neighbouring points in the densest tenth of it
     pub gap: f32,
-    /// bit 0: has colours
+    /// bit 0: has colours; bits 2 and 3: only left (1) or right (2) of the dividing line; bits 4 to 7: fifths by which its
+    /// points are farther apart, because some classes are hidden; bits 8 to 15: octants whose points
+    /// stand alone; bits 16 to 19: number of the layer; bits 20 to 23: only every
+    /// 2^n-th of its points is drawn; bits 24 to 31: gap code up to which its own points do
     pub flags: u32,
-    /// one bit per child that is drawn too
+    /// bits 0 to 7: one per child that is drawn too; bits 8 to 15: gap code of its usual point; bits 16 to 23: octants in
+    /// which the cloud has nothing finer; bits 24 to 31: code of the largest gap that is believed there
     pub child_mask: u32,
     /// slot of the first such child; the others follow it
     pub first_child: u32,
+    /// place of the node in its octree
+    pub key: [u32; 3],
+    /// bits 0 to 7: its level; bits 8 to 15: the level of the cells in the air, see `air.rs`, 255 if there are none; bits 16
+    /// to 31: number of the cloud
+    pub place: u32,
 }
 
-/// Values for the eye-dome lighting pass.
+/// Values for closing the gaps between points.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable, PartialEq)]
-pub struct EdlUniforms {
-    /// strength (0 = off), radius px, parallel view, camera distance
+pub struct GapUniforms {
+    /// close gaps, parallel view, largest point px, depth of one pixel
     pub params: [f32; 4],
-    /// near, far, close small gaps, depth of one pixel
+    /// near, far, camera distance, 0
     pub depth: [f32; 4],
-    /// red, green, blue, largest point px
-    pub background: [f32; 4],
+}
+
+/// Values for the light and the background.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, Pod, Zeroable, PartialEq)]
+pub struct LightUniforms {
+    /// strength of the edges (0 = off), radius px, parallel view, camera distance
+    pub params: [f32; 4],
+    /// near, far, metres per pixel at the distance 1 (perspective) or anywhere, sunlight from 0 to 1
+    pub depth: [f32; 4],
+    /// direction to the sun: right, up, towards the viewer
+    pub sun: [f32; 4],
+    /// how much the elevation grows to the right, upwards and away from the viewer; that of the eye
+    pub rise: [f32; 4],
+    /// distance of the contour lines (0 = none), width px, strength, 0
+    pub lines: [f32; 4],
+    pub top: [f32; 4],
+    pub bottom: [f32; 4],
 }
 
 #[cfg(test)]
@@ -196,8 +236,9 @@ mod tests {
 
     #[test]
     fn uniforms_match_wgsl_sizes() {
-        assert_eq!(std::mem::size_of::<SceneUniforms>(), 64 + 7 * 16 + 32);
-        assert_eq!(std::mem::size_of::<FrameNode>(), 32);
-        assert_eq!(std::mem::size_of::<EdlUniforms>(), 48);
+        assert_eq!(std::mem::size_of::<SceneUniforms>(), 64 + 7 * 16 + 32 + 16);
+        assert_eq!(std::mem::size_of::<FrameNode>(), 48);
+        assert_eq!(std::mem::size_of::<GapUniforms>(), 32);
+        assert_eq!(std::mem::size_of::<LightUniforms>(), 112);
     }
 }

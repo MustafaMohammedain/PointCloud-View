@@ -277,7 +277,7 @@ struct Stream {
 
 impl Stream {
     fn available(&self, bits: u64) -> u64 {
-        if bits == 0 { u64::MAX } else { (self.bytes.len() as u64 * 8 - self.used) / bits }
+        (self.bytes.len() as u64 * 8 - self.used).checked_div(bits).unwrap_or(u64::MAX)
     }
 
     /// Value `i`. The buffer has to have 16 spare bytes at the end.
@@ -455,7 +455,7 @@ pub fn open(file: PointFile, progress: &Progress) -> Result<MemorySource> {
     }
     let count: u64 = scans.iter().map(|s| s.count).sum();
     ensure!(count > 0, "This file contains no points.");
-    let thin = records::thinning(count);
+    let thin = records::thinning(count, progress);
     progress.start("Reading points", count);
     let mut samples = Vec::with_capacity((count / thin as u64) as usize);
     let mut notes = Vec::new();
@@ -488,6 +488,7 @@ pub fn open(file: PointFile, progress: &Progress) -> Result<MemorySource> {
         count: if thin == 1 && failed == 0 { samples.len() as u64 } else { count },
         thinned: thin,
         has_rgb: scans.iter().any(|s| s.colour.is_some()),
+        has_lines: false,
         has_intensity: any("intensity"),
         has_class: any("classification"),
         crs,

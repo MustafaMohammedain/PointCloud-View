@@ -4,13 +4,13 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, ColorImage, Pos2, Rect, Se
 use glam::DVec3;
 
 use crate::app::Shell;
-use crate::cloud::Cloud;
 use crate::colour::Colours;
 use crate::icons::Icon;
 use crate::text;
 use crate::theme::{medium, regular, stroke, Palette, MARK};
 use crate::tools::ProfilePoint;
 use crate::widgets::{self, digits_for, round_step, Kind};
+use crate::world::{backdrop, World};
 
 #[derive(Default)]
 pub struct ProfileView {
@@ -72,7 +72,8 @@ impl Axes {
     }
 }
 
-fn draw(points: &[ProfilePoint], axes: &Axes, size: [usize; 2], colours: &Colours, has_rgb: bool, dot: i32) -> (ColorImage, Vec<u32>) {
+/// `clouds` tells for each cloud whether it has colours, and its number.
+fn draw(points: &[ProfilePoint], axes: &Axes, size: [usize; 2], colours: &Colours, clouds: &[(bool, u32)], dot: i32) -> (ColorImage, Vec<u32>) {
     let [w, h] = size;
     let mut image = ColorImage::new(size, Color32::TRANSPARENT);
     let mut owner = vec![u32::MAX; w * h];
@@ -80,7 +81,8 @@ fn draw(points: &[ProfilePoint], axes: &Axes, size: [usize; 2], colours: &Colour
     for (i, p) in points.iter().enumerate() {
         let (x, y) = axes.place(p.along as f64, p.pos.z);
         let (x, y) = ((x * w as f64) as i32, (y * h as f64) as i32);
-        let colour = colours.of(p.point, p.pos.z, has_rgb);
+        let (has_rgb, slot) = clouds[p.from as usize];
+        let colour = colours.of(p.point, p.pos.z, has_rgb, slot);
         for dy in 0..dot {
             for dx in 0..dot {
                 let (x, y) = (x + dx - dot / 2, y + dy - dot / 2);
@@ -95,13 +97,13 @@ fn draw(points: &[ProfilePoint], axes: &Axes, size: [usize; 2], colours: &Colour
     (image, owner)
 }
 
-pub fn show(ui: &mut Ui, shell: &mut Shell, cloud: &mut Cloud) {
+pub fn show(ui: &mut Ui, shell: &mut Shell, world: &mut World) {
     let p = shell.p;
-    let unit = cloud.unit();
-    let colours = cloud.colours;
-    let has_rgb = cloud.source.info().has_rgb;
-    let Some(profile) = &cloud.profile else { return };
+    let unit = world.unit();
+    let colours = world.colours;
+    let Some(profile) = &world.profile else { return };
     let strip = profile.strip.clone();
+    let clouds: Vec<(bool, u32)> = profile.clouds.iter().map(|c| (c.source.info().has_rgb, c.slot)).collect();
     let length = strip.length();
     let state = profile.state();
     let (count, done, cut, error) = (state.points.len(), state.done, state.cut, state.error.clone());
@@ -120,7 +122,7 @@ pub fn show(ui: &mut Ui, shell: &mut Shell, cloud: &mut Cloud) {
         let facts = [
             format!("{length:.2} {unit} long"),
             format!("{} points{}", text::count(count as u64), if cut { " (thinned)" } else { "" }),
-            format!("{:+.2} {unit} from start to end", strip.b.z - strip.a.z),
+            format!("{:+.2} {unit} from start to end", strip.line.last().zip(strip.line.first()).map_or(0.0, |(b, a)| b.z - a.z)),
         ];
         for text in facts {
             let text = ui.painter().layout_no_wrap(text, regular(12.3), p.muted);
@@ -138,22 +140,23 @@ pub fn show(ui: &mut Ui, shell: &mut Shell, cloud: &mut Cloud) {
             hide = widgets::row_icon(ui, &p, Icon::Close, Kind::Ghost, "Hide the chart").clicked();
             clear = widgets::row_icon(ui, &p, Icon::Trash, Kind::Danger, "Remove the profile").clicked();
             ui.add_space(6.0);
-            widgets::switch(ui, &p, &mut cloud.profile_view.proportional, "True proportions");
+            widgets::switch(ui, &p, &mut world.profile_view.proportional, "True proportions");
             ui.label(egui::RichText::new("True proportions").font(regular(12.3)).color(p.text_2));
             ui.add_space(8.0);
-            widgets::number(ui, &mut cloud.strip_width, 0.02..=500.0, 0.05, 2, unit, 76.0);
+            widgets::number(ui, &mut world.strip_width, 0.02..=500.0, 0.05, 2, unit, 76.0);
             ui.label(egui::RichText::new("Width").font(regular(12.3)).color(p.text_2));
         });
     });
 
-    let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+    let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
     let plot = Rect::from_min_max(area.min + vec2(62.0, 4.0), area.max - vec2(14.0, 24.0));
     if plot.width() < 60.0 || plot.height() < 30.0 {
         return;
     }
     let painter = ui.painter_at(area);
-    painter.rect_filled(plot, 6.0, crate::cloud::backdrop(&shell.settings));
-    cloud.profile_view.marked = None;
+    painter.rect_filled(plot, 6.0, backdrop(&shell.settings).0);
+    world.profile_view.marked = None;
+    let mut go = None;
     if count == 0 {
         let text = match &error {
             Some(e) => format!("The profile could not be read: {e}"),
@@ -161,10 +164,10 @@ pub fn show(ui: &mut Ui, shell: &mut Shell, cloud: &mut Cloud) {
             None => "Reading points…".to_string(),
         };
         painter.text(plot.center(), Align2::CENTER_CENTER, text, regular(13.0), p.muted);
-    } else if let Some(profile) = &cloud.profile {
+    } else if let Some(profile) = &world.profile {
         let ppp = ui.ctx().pixels_per_point();
         let size = [(plot.width() * ppp).round() as usize, (plot.height() * ppp).round() as usize];
-        let view = &mut cloud.profile_view;
+        let view = &mut world.profile_view;
         let state = profile.state();
         let key = Key { version: state.version, size, colours, proportional: view.proportional, width: strip.width };
         if view.drawn.as_ref().is_none_or(|d| d.made_of != key) {
@@ -172,16 +175,22 @@ pub fn show(ui: &mut Ui, shell: &mut Shell, cloud: &mut Cloud) {
             // fewer points get larger dots
             let crowded = count as f32 / (size[0] * size[1]) as f32;
             let dot = ((if crowded > 0.25 { 1.0 } else if crowded > 0.02 { 2.0 } else { 3.0 }) * ppp).round() as i32;
-            let (image, points) = draw(&state.points, &axes, size, &colours, has_rgb, dot);
+            let (image, points) = draw(&state.points, &axes, size, &colours, &clouds, dot);
             let texture = ui.ctx().load_texture("profile", image, TextureOptions::NEAREST);
             view.drawn = Some(Chart { made_of: key, texture, points, axes });
         }
         if let Some(d) = &view.drawn {
             grid(&painter, &p, plot, &d.axes, unit);
             painter.image(d.texture.id(), plot, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+            // where a flight along the same line is
+            if let Some(f) = world.flight.as_ref().filter(|f| f.is_along(&strip.line)) {
+                let x = plot.left() + d.axes.place(f.along, 0.0).0 as f32 * plot.width();
+                painter.vline(x, plot.y_range(), stroke(1.6, p.red));
+            }
             if let Some(at) = response.hover_pos().filter(|q| plot.contains(*q)) {
                 if let Some(found) = nearest(d, plot, at, ppp).and_then(|i| state.points.get(i as usize)) {
                     view.marked = Some(found.pos);
+                    go = response.clicked().then_some((found.along as f64, found.pos));
                     let (x, y) = d.axes.place(found.along as f64, found.pos.z);
                     let spot = plot.min + vec2(x as f32 * plot.width(), y as f32 * plot.height());
                     painter.vline(spot.x, plot.y_range(), stroke(1.0, MARK.gamma_multiply(0.6)));
@@ -200,10 +209,16 @@ pub fn show(ui: &mut Ui, shell: &mut Shell, cloud: &mut Cloud) {
         }
     }
     painter.rect_stroke(plot, 6.0, stroke(1.0, p.border), StrokeKind::Inside);
+    if let Some((along, place)) = go {
+        match world.flight.as_mut().filter(|f| f.is_along(&strip.line)) {
+            Some(f) => f.along = along,
+            None => world.look_at(place),
+        }
+    }
     if clear {
-        cloud.clear_profile();
+        world.clear_profile();
     } else if hide {
-        cloud.profile_view.open = false;
+        world.profile_view.open = false;
     }
 }
 

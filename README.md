@@ -12,20 +12,22 @@
 <p align="center">
   <a href="#get-started">Get started</a> ·
   <a href="#supported-formats">Supported formats</a> ·
-  <a href="#why-it-is-fast">Why it is fast</a> ·
+  <a href="#the-window">The window</a> ·
+  <a href="#colours-and-look">Colours</a> ·
   <a href="#tools">Tools</a> ·
   <a href="#keys">Keys</a> ·
+  <a href="#why-it-is-fast">Why it is fast</a> ·
   <a href="THIRD_PARTY_NOTICES.md">Third-party notices</a> ·
   <a href="LICENSE">License</a>
 </p>
 
-![PointCloud View streaming the 10.7M-point Autzen Stadium COPC dataset in dark mode](docs/images/preview.png)
+![PointCloud View with the 10.7M-point Autzen Stadium COPC dataset, coloured by height](docs/images/preview.png)
 
 ## Get started
 
 **Windows 10 / 11 (64-bit):**
 
-1. Download **`PointCloud-View-0.3.0-Windows.zip`** from **[Releases](https://github.com/MustafaMohammedain/PointCloud-View/releases/latest)** and extract it.
+1. Download **`PointCloud-View-<version>-Windows.zip`** from **[Releases](https://github.com/MustafaMohammedain/PointCloud-View/releases/latest)** and extract it.
 2. Run **`PointCloud View.exe`** (optionally run `Create Desktop & Start Menu Shortcut.cmd` to add shortcuts).
 3. Requires a graphics card with a Vulkan driver (included in current NVIDIA, AMD, and Intel drivers).
 
@@ -36,51 +38,82 @@ No Python, Conda, or extra runtime DLLs are needed.
 |---|---|
 | **COPC** (`.copc.laz`) | At once, whatever its size. Points are read while you look at them. |
 | **Potree 2.0** (folder, or its `metadata.json`) | At once. `DEFAULT`, `UNCOMPRESSED` and `BROTLI`. |
+| **Tiles** (a folder with clouds, or a `.vpc` file from QGIS or PDAL) | All tiles together as one scene. Thousands of COPC tiles are fine: far away, only some points of each are drawn. Ordinary LAS and LAZ tiles are read completely. If they are too much for the memory, the program asks first, and can open the ones in the middle or some points of all. |
 | **LAS / LAZ** 1.0 to 1.4 | Read completely, with all points if they fit into the free memory. Otherwise 1 of N, and the window says so. |
 | **E57** | All scans, put in place by their poses. |
 | **PLY** | Text and binary, Gaussian splats too (as points). |
 | **PCD** | `ascii`, `binary` and `binary_compressed`. |
 | **PTS, PTX, XYZ, TXT, CSV, ASC** | Columns are found by their names, or by their values. |
 
-**Links:** COPC files and Potree 2.0 clouds open straight from `https://` or `s3://` addresses, signed S3 and Azure links included. Only the parts that you look at are downloaded.
+**Links:** COPC files, `.vpc` files and Potree 2.0 clouds open straight from `https://` or `s3://` addresses, signed S3 and Azure links included. Only the parts that you look at are downloaded. Other files have to be downloaded completely, and above 1 GB the program asks first.
 
-## Why it is fast
-1. **Streaming octree.** Only the header and the first page of the octree are read before the window shows something. Nodes are decoded by background threads, the most important ones first (`src/stream.rs`, `src/lod.rs`).
-2. **Small, exact points.** A point takes 16 bytes on the graphics card. Its position is stored in 21 bits per axis inside its node, so there is no jitter with UTM coordinates (`src/packed.rs`).
-3. **Level of detail.** Nodes are refined until the points are 1.2 pixels apart, within a limit for points and memory. While the view moves, slower graphics cards get fewer points (`src/cloud.rs`).
-4. **Closed surfaces.** Every point is as large as the space around it, small gaps are closed, and eye-dome lighting makes shapes stand out (`src/renderer/`).
-5. **Nothing is drawn twice.** At rest the last picture is reused. Colours, classes, the height slice and the clipping box are applied by the graphics card.
+## The window
+- **Left: what you do.** A rail with the tools. The settings and results of a tool open on a card right beside its button.
+- **Right: what you see.** One panel: datasets, colour, look, classes, detail. What is rarely needed is folded under Advanced.
+- **On the point itself:** a right click offers to measure, start a profile, add a note, clip, slice or hide the class from there.
+- **Top right in the view:** Fit, Plan, Front, Side, parallel view, and only the view without anything around it.
+- **Start page (`Home`):** the scenes opened last with a small picture. A card brings its scene back as you left it: view, colours, hidden classes, clipping, measurements and profile.
+
+## Several datasets
+**Add** (or drop files on the window) shows another cloud together with the first one. Each has a row in the panel: show or hide it (with `Alt`: only this one), facts behind the `i`, fly to it, take it out. Colour by **Dataset** tells them apart, and **Compare** puts two of them on the two sides of a line that you can drag. Clouds are shown at the coordinates in their files. If their coordinate systems differ, the window says so.
+
+## Colours and look
+- **Colour by** true colour, height, height and intensity, intensity, class, return, dataset, and for clouds without colours flight line and scan angle.
+- **Palettes:** Aurora, Neon, Hologram, Sunset, Lava, Ice and fire, Deep sea, Prism, Dunes, Emerald, Thermal, Candy. The classic ones (Turbo, Viridis and others) are folded below them. Each can be reversed, cut into even steps, or repeated to show small differences in height.
+- **Depth shading** makes edges stand out, **relief light** shows the shape of the ground, **contour lines** follow the heights.
+- **Hide lonely points** leaves out dust, birds, fog and noise: single points far from any surface, clumps that hang in the air (or below the ground) and touch nothing within about 10 metres, and classes 7 and 18.
+
+## Detail
+| Setting | What it does |
+|---|---|
+| **Automatic** | A point for every pixel. The limits for points and memory follow from the graphics card, the memory of the computer, the number of points, and whether the data comes from a disk, from the web or is in memory anyway. |
+| **Highest** | Finer than the screen, for pictures. Movement can be slower. |
+| **My own** | Your numbers under Advanced: points at once, finest spacing, memory. |
+
+The program measures how long the card needs. While the view moves, it draws as many points as the card can take without a jerk, but never so few that small things get lost. A still picture has a point for every pixel; if that takes long, it is made in steps and the window stays quick. The status at the bottom right says **Full detail**, or **Simplified** when some points had to be left out.
+
+There are no fixed limits: points, memory, reading threads (all processors but one, at a lower priority than the window), the ends of the sliders and the size of saved pictures follow from the computer. Only a web server never gets more than 32 requests at a time.
 
 ## Tools
-- **Values of a point (`P`):** exact coordinates and all attributes, read from the file again.
-- **Findings:** points (`A`) and boxes along a section (`B`) with category, severity, title and notes. They are saved by themselves in `<name>.inspection.json` next to the cloud, the format of Point Cloud Viewer 2.2. Where that is not possible (links, read-only folders), they go to `Documents\PointCloud View`.
-- **Measure (`D`)** distances in 3D, across and up.
-- **Profile (`H`)** between two points, with every point of the strip.
-- **Height slice (`Z`):** a slider with two handles beside the view, to look at the ground, the canopy or one floor.
-- **Clipping box (`C`)**, also to show what is outside of it.
-- **Picks at full density:** with a tool in hand, the finest points under the cursor are read first, also when you are far away.
+- **Move (`V`):** a click shows all values of a point, read from the file again.
+- **Measure (`M`):** distance (with the way across and up, and the slope), path, area (on the map, and in its own plane for a wall or a roof) and circle through three points, for the diameter of a pipe or tank. Results can be copied into a spreadsheet.
+- **Profile (`P`)** between two points, or along a measured path, also around bends. A click in the chart goes to that place.
+- **Fly along** a measured line, with speed and position. The chart of its profile shows where you are.
+- **Notes (`N`):** a place with a title, a text and, if you like, a view. They are saved by themselves in `<name>.inspection.json` next to the cloud. Findings from older versions appear as notes and keep all their fields. Where that is not possible (links, read-only folders), they go to `Documents\PointCloud View`.
+- **Height slice (`H`)**, **clipping box (`C`)**, and **look through (`X`)**, which hides what is between you and the place that you look at.
+- **Go to coordinates (`G`):** copied text works as it is.
 - **Picture (`Ctrl+S`):** the view as a PNG file with twice the resolution of the screen.
 
 ## Keys
 | Key | Action |
 |---|---|
 | Drag / right drag / wheel | Turn around the point under the cursor / move / zoom to the cursor |
+| Click / right click | Values of a point / what to do with it |
 | Double-click | Put a point in the middle |
-| `V` `P` `D` `H` `A` `B` | Navigate, values, measure, profile, point finding, box finding |
-| `Z` / `C` | Height slice / clipping box |
-| `F` / `1` `2` `3` / `O` | Whole cloud / plan, front, side / parallel view |
-| `Del` / `Ctrl+Z` | Delete the chosen finding / take it back |
-| `Ctrl+O` / `Ctrl+Shift+O` / `Ctrl+L` | Open a file / a Potree folder / a link |
-| `Ctrl+S` | Save a picture |
-| `\` / `F1` / `Esc` | Panel on or off / all keys / step back |
+| `W` `A` `S` `D`, `Q` `E` | Walk, down and up (faster with `Shift`) |
+| `V` `M` `P` `N` | Move around, measure, profile, note |
+| `H` / `C` / `X` / `G` | Height slice / clipping box / look through / go to coordinates |
+| `F` / `1` `2` `3` / `O` | Everything / plan, front, side / parallel view |
+| `Space` / `F11` | Only the view, on the whole screen / the window fills the screen |
+| `Ctrl+O` / `Ctrl+Shift+O` / `Ctrl+L` | Open files / add files to the scene / open a link |
+| `Ctrl+S` / `Ctrl+Z` | Save a picture / take back a removal |
+| `Home` / `\` / `F1` / `Esc` | Start page / panel on or off / all keys / step back |
+
+## Why it is fast
+1. **Streaming octree.** Only the header and the first page of the octree are read before the window shows something. Nodes are decoded by background threads, the most important ones first (`src/stream.rs`, `src/lod.rs`).
+2. **Small, exact points.** A point takes 16 bytes on the graphics card. Its position is stored in 21 bits per axis inside its node, so there is no jitter with UTM coordinates (`src/packed.rs`).
+3. **Dots before discs.** Where points are not farther apart than a pixel, they are drawn as plain dots, which cards do several times faster (`src/renderer/`).
+4. **One budget for all clouds.** Nodes of all datasets compete for the same number of points, so the detail goes where you look (`src/world.rs`).
+5. **Nothing is drawn twice.** At rest the last picture is reused. Colours, classes, the height slice and the clipping box are applied by the graphics card.
 
 ## Build and command line
 - **Build from source:** `cargo build --release` (or double-click `Rebuild Release.cmd` for offline rebuilds with Rust and the Visual Studio C++ Build Tools).
 - **Tests:** `cargo test --release --offline`
 - **Shortcuts:** `Create Desktop & Start Menu Shortcut.cmd`
+- **Open from the command line:** `"PointCloud View.exe" <files, folders or links>` shows all of them together.
 - **Describe a cloud:** `"PointCloud View.exe" --info <file, folder or link>`
 - The program needs a graphics card with a Vulkan driver. The current drivers from NVIDIA, AMD and Intel contain it.
-- Settings and the list of recent clouds are in `%APPDATA%\PointCloudView`.
+- Settings, the list of recent scenes and their pictures are in `%APPDATA%\PointCloudView`.
 
 ## License and warranty
 

@@ -71,7 +71,7 @@ pub fn open(
     }
 
     let affordable = limit.unwrap_or_else(|| affordable_points(BUILD_BYTES));
-    let thin = count.div_ceil(affordable.max(1)).max(1) as u32;
+    let thin = (count.div_ceil(affordable.max(1)) as u32).max(progress.thinning());
 
     progress.start("Reading points", count);
     let wide = AtomicBool::new(source.has_wide_colours(&pieces));
@@ -96,6 +96,7 @@ pub fn open(
         count,
         thinned: thin,
         has_rgb: source.layout.rgb.is_some(),
+        has_lines: source.layout.rgb.is_none(),
         has_intensity: true,
         has_class: true,
         crs: records.crs,
@@ -140,7 +141,7 @@ impl Reader<'_> {
     fn piece(&self, p: &Piece, each: &mut dyn FnMut(&[u8])) -> Result<()> {
         let data = self.file.read(p.offset, p.bytes)?;
         match self.laz {
-            Some(laz) => decompress(laz, data, p.count as usize, viewer_fields(), each),
+            Some(laz) => decompress(laz, data, p.count as usize, viewer_fields(&self.layout), each),
             None => {
                 data.chunks_exact(self.header.record_len).for_each(each);
                 Ok(())

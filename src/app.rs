@@ -1,9 +1,9 @@
-//! The window: top bar, start page, messages and dialogs, and what happens between an address and an open cloud.
+//! The window: top bar, messages and dialogs, and what happens between an address and an open scene.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,30 +11,42 @@ use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, Key, Layout, Margin
 use eframe::egui_wgpu::wgpu;
 
 use crate::camera::{room, Preset};
-use crate::cloud::{Cloud, Tool};
+use crate::cards::{self, Card};
 use crate::colour::{Colours, Ramp};
-use crate::findings::{Finding, Project};
-use crate::icons::{self, Icon};
-use crate::renderer::Renderer;
-use crate::settings::{self, Settings};
+use crate::icons::Icon;
+use crate::layer::Layer;
+use crate::notes::{Note, Notes};
+use crate::octree::Aabb;
+use crate::renderer::{Copied, Renderer, Report};
+use crate::resume::Left;
+use crate::settings::{self, Detail, Scene, Settings};
+use crate::source::cost::Cost;
 use crate::source::location::Location;
+use crate::source::many::Tile;
 use crate::source::{self, PointSource, Progress};
+use crate::start::StartPage;
+use crate::stream::in_parallel;
 use crate::theme::{self, light, medium, regular, semibold, stroke, Palette};
-use crate::tools::Measurement;
+use crate::tools::{Measurement, Shape};
+use crate::tuner::{Machine, Tuner};
 use crate::widgets::{self, Button, Kind};
-use crate::{panels, picture, profile_view, text, view3d};
+use crate::world::{Status, Tool, World};
+use crate::{panels, picture, preview, profile_view, system, text, view3d};
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Tab {
-    Data,
-    Display,
-    Findings,
-    Tools,
-    Stats,
+/// What a part of the window wants from the whole.
+pub enum Wish {
+    /// Ask for clouds: entry of `open_menu`, and whether they take the place of the scene.
+    Ask(usize, bool),
+    Open(Scene),
+    Remove(u32),
+    /// Leave the start page.
+    Back,
+    CloseScene,
+    Forget(usize),
 }
 
 pub enum ToastAction {
-    RestoreFinding(usize, Box<Finding>),
+    RestoreNote(u32, usize, Box<Note>),
     RestoreMeasurements(Vec<Measurement>),
 }
 
@@ -90,14 +102,32 @@ pub struct Shell {
     pub settings: Settings,
     pub p: Palette,
     pub tool: Tool,
-    pub tab: Tab,
+    /// What was measured last.
+    pub shape: Shape,
+    /// The card beside the tools.
+    pub open: Option<Card>,
+    pub tuner: Tuner,
     pub colour_table: Arc<[u32]>,
-    table_ramp: Ramp,
-    /// The title of a new finding gets the keyboard.
+    table_of: (Ramp, bool, u32),
+    /// The title of a new note gets the keyboard.
     pub focus_title: bool,
+    /// The place to go to, as it is typed.
+    pub place: String,
+    pub focus_place: bool,
     pub speed: Speed,
     /// Name of the graphics card and how it is used.
-    pub card: (String, String),
+    pub graphics: (String, String),
+    pub wishes: Vec<Wish>,
+    /// What is unfolded in the panel.
+    pub more_colour: bool,
+    pub classic: bool,
+    pub classes: bool,
+    pub advanced: bool,
+    pub statistics: bool,
+    /// Everything but the view is hidden.
+    pub only_view: bool,
+    /// The window filled the screen before that.
+    was_full: bool,
     toasts: Vec<Toast>,
 }
 
@@ -127,30 +157,111 @@ impl Shell {
         self.toast(text, Tone::Plain, 9, Some((name, action)));
     }
 
-    /// Opens the panel at a tab.
-    pub fn show(&mut self, tab: Tab) {
-        self.tab = tab;
-        self.settings.panel = true;
+    /// Shows only the view, on the whole screen, or goes back to the window as it was.
+    pub fn toggle_only_view(&mut self, ctx: &egui::Context) {
+        self.only_view = !self.only_view;
+        if self.only_view {
+            self.was_full = fills_screen(ctx);
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.only_view || self.was_full));
     }
+}
+
+fn fills_screen(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
+}
+
+/// The ways to clouds, behind a button.
+pub fn open_menu(ui: &mut Ui, p: &Palette, button: Button, tip: &str) -> Option<usize> {
+    const WAYS: [(Icon, &str, &str); 3] =
+        [(Icon::File, "Files", "LAZ, E57, PLY, VPC …"), (Icon::Folder, "Folder", "Potree or tiles"), (Icon::Link, "Link", "https or s3")];
+    widgets::menu(ui, p, button, tip, &WAYS)
 }
 
 enum Dialog {
     Keys,
-    Link,
+    /// The address of a cloud. True if it takes the place of the scene.
+    Link(bool),
+    /// Clouds were dropped onto an open scene.
+    Dropped(Scene),
+    /// Clouds would have to be read completely, and that is a lot.
+    Costly(Box<Cost>),
     /// A cloud could not be opened.
     Problem { title: String, text: String },
-    /// The window is closing, but the findings could not be saved.
+    /// The window is closing, but the notes could not be saved.
     Unsaved,
 }
 
-type Opened = (Arc<dyn PointSource>, Project);
+type Opened = (Arc<dyn PointSource>, Notes);
 
-/// A cloud that is being opened in the background.
+/// The file or folder of a cloud, and the address that stands for it and others: a folder with tiles or a list of them.
+#[derive(Clone)]
+struct Address {
+    own: Location,
+    group: Option<Location>,
+}
+
+/// What the thread that opens clouds has to say.
+enum Step {
+    /// The addresses stand for this many clouds.
+    Found(usize),
+    /// It would take a lot to read them. The thread waits for an answer.
+    Ask(Box<Cost>, Sender<Answer>),
+    Cloud(Address, Box<Result<Opened, String>>, Duration),
+}
+
+/// Title and text of the question before a lot is read.
+fn costly(c: &Cost) -> (String, String) {
+    let about = if c.estimated { "about " } else { "" };
+    let (points, bytes, room) = (text::count(c.points), text::bytes(c.bytes), text::count(c.room));
+    let (title, first) = match (c.whole, c.remote) {
+        (1, _) => ("This is a large download".to_string(), format!("This file is no COPC file, so it can't be shown bit by bit. It has to be downloaded completely: {bytes} with {points} points.")),
+        (n, true) => (format!("{} tiles have to be downloaded completely", text::grouped(n as u64)), format!("They are no COPC files, so they can't be shown bit by bit. Together they are {about}{bytes} with {points} points.")),
+        (n, false) => (format!("{} tiles have to be read completely", text::grouped(n as u64)), format!("They are no COPC files, so they can't be read bit by bit. Together they have {about}{points} points ({bytes}).")),
+    };
+    let memory = if c.points > c.room { format!(" The free memory of this computer has room for about {room}.") } else { String::new() };
+    let others = match c.clouds - c.whole {
+        0 => String::new(),
+        1 => " The other one opens at once.".to_string(),
+        n => format!(" The other {} open at once.", text::grouped(n as u64)),
+    };
+    let those = if c.whole == 1 { "it opens" } else { "they open" };
+    (title, format!("{first}{memory}{others}\n\nConverted to COPC, {those} at once, whatever the size."))
+}
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Answer {
+    /// All clouds, perhaps with only some of their points.
+    All,
+    /// Only those that fit.
+    Part,
+}
+
+/// Clouds that are opened at the same time, if that only takes a look at the start of their files.
+const LOT: usize = 64;
+
+/// Clouds that are being opened in the background, one after the other.
 struct Opening {
-    location: Location,
+    /// Until the first one is there, the old scene stays.
+    replace: bool,
+    /// Name of the first address.
+    name: String,
     progress: Arc<Progress>,
-    result: Receiver<Result<Opened, String>>,
+    steps: Receiver<Step>,
     since: Instant,
+    total: usize,
+    done: usize,
+    remote: bool,
+    /// The thread waits for an answer.
+    ask: Option<Sender<Answer>>,
+    /// Only a part of the clouds was wanted: how many there are.
+    part_of: Option<usize>,
+    /// What went wrong: addresses with their messages.
+    failed: Vec<(Location, String)>,
+    /// Clouds that were added to a scene.
+    added: Vec<u32>,
+    /// How the scene was left, if it comes back.
+    left: Option<Left>,
 }
 
 /// What the graphics card has complained about since the last picture.
@@ -162,40 +273,55 @@ struct Complaints {
 
 /// What a file dialog was opened for.
 enum Asked {
-    Open,
+    /// Clouds; true if they take the place of the scene.
+    Clouds(bool),
     Picture,
 }
 
 pub struct App {
     shell: Shell,
-    cloud: Option<Box<Cloud>>,
+    world: Option<Box<World>>,
+    /// The start page covers the scene.
+    home: bool,
+    start: StartPage,
     opening: Option<Opening>,
     dialog: Option<Dialog>,
     link: String,
-    recent: Vec<Location>,
-    asked: Option<(Asked, Receiver<Option<PathBuf>>)>,
+    focus_link: bool,
+    recent: Vec<Scene>,
+    /// The scene as it is in that list.
+    listed: Scene,
+    asked: Option<(Asked, Receiver<Vec<PathBuf>>)>,
     /// Where the last picture was saved.
     pictures: Option<PathBuf>,
     /// A picture that is being written.
     writing: Option<Receiver<Result<PathBuf, String>>>,
     saved: Settings,
     save_at: Option<Instant>,
+    /// The window filled the screen when the program was closed. On Windows it can only be enlarged once it is visible.
+    maximize: bool,
     complaints: Arc<Mutex<Complaints>>,
+    report: Arc<Mutex<Report>>,
+    /// A small picture of the scene on its way from the graphics card.
+    snapshot: Option<(Scene, Copied)>,
+    /// What is stored about the scene for the start page, and since when.
+    kept: Option<(Left, Instant)>,
     title: String,
-    started: Instant,
-    /// The window closes although the findings are not saved.
+    /// The window closes although the notes are not saved.
     closing: bool,
-    /// The new cloud has not been shown yet.
+    /// The new scene has not been shown yet.
     fit_new: bool,
-    focus_link: bool,
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext, settings: Settings, first: Option<Location>) -> Self {
+    pub fn new(cc: &eframe::CreationContext, settings: Settings, first: Scene) -> Self {
         cc.egui_ctx.set_fonts(theme::fonts());
+        let maximize = settings.maximized;
         theme::apply(&cc.egui_ctx, settings.theme);
         let complaints = Arc::new(Mutex::new(Complaints::default()));
         let mut card = (String::new(), String::new());
+        let mut machine = Machine::unknown();
+        let mut report = Arc::default();
         if let Some(rs) = &cc.wgpu_render_state {
             // by default the program would end at the first error, for example when the card's memory is full
             let (list, ctx) = (complaints.clone(), cc.egui_ctx.clone());
@@ -215,156 +341,475 @@ impl App {
                     ctx.request_repaint();
                 }
             });
-            let renderer = Renderer::new(&rs.device, rs.target_format);
+            let ctx = cc.egui_ctx.clone();
+            let renderer = Renderer::new(&rs.device, &rs.queue, rs.target_format, Box::new(move || ctx.request_repaint()));
+            report = renderer.report.clone();
             rs.renderer.write().callback_resources.insert(renderer);
             let info = rs.adapter.get_info();
             card = (info.name, format!("{:?}", info.backend));
+            machine = Machine::of(&rs.adapter);
         }
+        let recent = settings::load_recent();
         let mut app = Self {
             shell: Shell {
                 p: settings.theme.palette(),
                 tool: Tool::Navigate,
-                tab: Tab::Data,
-                colour_table: Colours::table(settings.ramp),
-                table_ramp: settings.ramp,
+                shape: Shape::Distance,
+                open: None,
+                tuner: Tuner::new(machine),
+                colour_table: Colours::table(settings.ramp, settings.reverse, settings.steps),
+                table_of: (settings.ramp, settings.reverse, settings.steps),
                 focus_title: false,
+                place: String::new(),
+                focus_place: false,
                 speed: Speed::default(),
-                card,
+                graphics: card,
+                wishes: Vec::new(),
+                more_colour: false,
+                classic: false,
+                classes: false,
+                advanced: false,
+                statistics: false,
+                only_view: false,
+                was_full: false,
                 toasts: Vec::new(),
                 settings: settings.clone(),
             },
-            cloud: None,
+            world: None,
+            home: true,
+            start: StartPage::new(),
             opening: None,
             dialog: None,
             link: String::new(),
-            recent: settings::load_recent(),
+            focus_link: false,
+            recent,
+            listed: Vec::new(),
             asked: None,
             pictures: None,
             writing: None,
             saved: settings,
+            maximize,
             save_at: None,
             complaints,
+            report,
+            snapshot: None,
+            kept: None,
             title: String::new(),
-            started: Instant::now(),
             closing: false,
             fit_new: false,
-            focus_link: false,
         };
-        if let Some(l) = first {
-            app.open(&cc.egui_ctx, l);
+        if !first.is_empty() {
+            app.open(&cc.egui_ctx, first, true);
         }
         app
     }
 
-    /// Opens a cloud in the background. The current one stays until the new one is there.
-    fn open(&mut self, ctx: &egui::Context, location: Location) {
+    // ------------------------------------------------------------------ opening and closing
+
+    /// Opens clouds in the background. With `replace`, the present scene stays until the first of them is there.
+    fn open(&mut self, ctx: &egui::Context, all: Scene, replace: bool) {
+        let Some(first) = all.first() else { return };
         if let Some(o) = &self.opening {
             o.progress.cancel();
         }
         let progress = Arc::new(Progress::default());
         progress.start("Opening", 0);
-        let (send, result) = channel();
-        let (from, tell, repaint) = (location.clone(), progress.clone(), ctx.clone());
+        let (name, total, remote) = (first.name(), all.len(), all.iter().any(Location::is_url));
+        let (send, steps) = channel();
+        let (tell, repaint) = (progress.clone(), ctx.clone());
         let work = move || {
-            let open = || -> Result<Opened, String> {
-                let source = source::open(&from, &tell).map_err(|e| format!("{e:#}"))?;
-                let info = source.info();
-                let project = Project::open(&info.location, &info.display_name);
-                Ok((source, project))
+            const BROKEN: &str = "The file is damaged in a way that this program can't handle.";
+            let mut queue: Vec<Address> = Vec::new();
+            let mut tiles: Vec<Tile> = Vec::new();
+            for l in all {
+                let failed = |l: Location, e: String| drop(send.send(Step::Cloud(Address { own: l, group: None }, Box::new(Err(e)), Duration::ZERO)));
+                match catch_unwind(AssertUnwindSafe(|| source::many::expand(&l, &tell))) {
+                    Ok(Ok(several)) => {
+                        let group = (several.len() > 1).then_some(l);
+                        queue.extend(several.iter().map(|t| Address { own: t.location.clone(), group: group.clone() }));
+                        tiles.extend(several);
+                    }
+                    Ok(Err(e)) => failed(l, format!("{e:#}")),
+                    Err(_) => failed(l, BROKEN.into()),
+                }
+            }
+            let _ = send.send(Step::Found(queue.len()));
+            let cancelled = |a: &Address| drop(send.send(Step::Cloud(a.clone(), Box::new(Err("Cancelled".into())), Duration::ZERO)));
+            let threads = if remote { 16 } else { system::cores() };
+            let (mut whole, cost) = match source::cost::of(&tiles, system::memory().1, threads, &tell) {
+                Ok(c) => c,
+                Err(_) => {
+                    queue.first().map(cancelled);
+                    return repaint.request_repaint();
+                }
             };
-            let r = catch_unwind(AssertUnwindSafe(open)).unwrap_or_else(|_| Err("The file is damaged in a way that this program can't handle.".into()));
-            let _ = send.send(r);
+            if let Some(cost) = cost {
+                let (thin, part) = (cost.thin, cost.part.clone());
+                let (say, answer) = channel();
+                let _ = send.send(Step::Ask(Box::new(cost), say));
+                repaint.request_repaint();
+                match answer.recv() {
+                    Ok(Answer::All) => tell.thin_out(thin.unwrap_or(1)),
+                    // on its own, a part doesn't stand for the folder or the list
+                    Ok(Answer::Part) => {
+                        whole = part.iter().map(|i| whole[*i]).collect();
+                        queue = part.iter().map(|i| Address { group: None, ..queue[*i].clone() }).collect();
+                        let _ = send.send(Step::Found(queue.len()));
+                    }
+                    Err(_) => {
+                        queue.first().map(cancelled);
+                        return repaint.request_repaint();
+                    }
+                }
+            }
+            tell.start("Opening", 0);
+            let open = |a: &Address| -> (Result<Opened, String>, Duration) {
+                let start = Instant::now();
+                let open = || -> Result<Opened, String> {
+                    tell.check().map_err(|e| format!("{e:#}"))?;
+                    let source = source::open(&a.own, &tell).map_err(|e| format!("{e:#}"))?;
+                    let info = source.info();
+                    let notes = Notes::open(&info.location, &info.display_name);
+                    Ok((source, notes))
+                };
+                (catch_unwind(AssertUnwindSafe(open)).unwrap_or_else(|_| Err(BROKEN.into())), start.elapsed())
+            };
+            let mut rest = queue.as_slice();
+            while !rest.is_empty() {
+                // what has to be read completely takes all processors anyway
+                let quick = whole[queue.len() - rest.len()..].iter().take(LOT).take_while(|w| !**w).count();
+                let (lot, later) = rest.split_at(quick.max(1));
+                rest = later;
+                for (a, (r, time)) in lot.iter().zip(in_parallel(lot, threads, open)) {
+                    // nobody waits any more
+                    if send.send(Step::Cloud(a.clone(), Box::new(r), time)).is_err() {
+                        return;
+                    }
+                }
+                repaint.request_repaint();
+                if tell.check().is_err() {
+                    break;
+                }
+            }
+            drop(send);
             repaint.request_repaint();
         };
         let thread = std::thread::Builder::new().name(crate::stream::THREAD_NAME.into()).spawn(work);
         match thread {
-            Ok(_) => self.opening = Some(Opening { location, progress, result, since: Instant::now() }),
+            Ok(_) => {
+                self.opening = Some(Opening {
+                    replace: replace || self.world.is_none(),
+                    name,
+                    progress,
+                    steps,
+                    since: Instant::now(),
+                    total,
+                    done: 0,
+                    remote,
+                    ask: None,
+                    part_of: None,
+                    failed: Vec::new(),
+                    added: Vec::new(),
+                    left: None,
+                })
+            }
             Err(e) => self.shell.warn(format!("The cloud can't be opened: {e}")),
         }
         self.dialog = None;
     }
 
-    /// Takes over a cloud that has finished opening.
+    /// Takes over clouds that have finished opening.
     fn receive(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        let Some(o) = &self.opening else { return };
+        let Some(mut o) = self.opening.take() else { return };
         // progress is shown while it runs
         ctx.request_repaint_after(Duration::from_millis(50));
-        let Ok(result) = o.result.try_recv() else { return };
-        let Some(o) = self.opening.take() else { return };
-        match result {
-            Ok((source, project)) => {
-                if let Some(old) = &mut self.cloud {
-                    old.project.save_now();
-                    if !old.project.is_saved() {
-                        // they must not get lost with the old cloud
-                        let info = old.source.info().clone();
-                        old.project.move_to_documents(&info.location, &info.display_name);
-                        old.project.save_now();
-                        if !old.project.is_saved() {
-                            let error = old.project.error.clone().unwrap_or_default();
-                            let text = format!("{error}\n\nThey can't be written next to the cloud, nor in your documents. So this cloud stays open.");
-                            self.dialog = Some(Dialog::Problem { title: "The findings are not saved".into(), text });
-                            return;
+        // however the question was closed, without an answer it means no
+        if !matches!(self.dialog, Some(Dialog::Costly(_))) {
+            o.ask = None;
+        }
+        loop {
+            match o.steps.try_recv() {
+                Ok(Step::Found(n)) => o.total = n + o.failed.len(),
+                Ok(Step::Ask(cost, answer)) => {
+                    o.ask = Some(answer);
+                    self.dialog = Some(Dialog::Costly(cost));
+                }
+                Ok(Step::Cloud(address, result, time)) => {
+                    o.done += 1;
+                    let (source, notes) = match *result {
+                        Ok(opened) => opened,
+                        Err(e) if e == "Cancelled" => return self.cancelled(ctx, o),
+                        Err(e) => {
+                            // gone files would stay at the top of the list for ever
+                            if address.own.path().is_some_and(|p| !p.exists()) {
+                                self.recent.retain(|r| !r.contains(&address.own));
+                                settings::save_recent(&self.recent);
+                            }
+                            o.failed.push((address.own, e));
+                            continue;
                         }
-                        let place = old.project.path.display();
-                        self.shell.warn(format!("The findings of {} could not be saved next to it. They are in {place}", info.display_name));
+                    };
+                    if o.replace && !self.close_scene(frame) {
+                        o.progress.cancel();
+                        return;
+                    }
+                    let world = self.world.get_or_insert_with(|| Box::new(World::new(&self.shell.settings)));
+                    let uploader = frame.wgpu_render_state().and_then(|rs| Some(rs.renderer.read().callback_resources.get::<Renderer>()?.uploader()));
+                    let id = world.add(ctx, source, notes, uploader, time, address.group);
+                    if o.replace {
+                        o.replace = false;
+                        self.home = false;
+                        self.kept = None;
+                        self.fit_new = true;
+                        if let Some(l) = &o.left {
+                            l.look(world);
+                            self.fit_new = false;
+                        }
+                        self.shell.tool = Tool::Navigate;
+                        self.shell.open = None;
+                    } else {
+                        o.added.push(id);
                     }
                 }
-                let uploader = frame.wgpu_render_state().and_then(|rs| {
-                    let mut r = rs.renderer.write();
-                    let r = r.callback_resources.get_mut::<Renderer>()?;
-                    r.forget();
-                    Some(r.uploader())
-                });
-                let location = source.info().location.clone();
-                settings::remember(&mut self.recent, &location);
-                self.shell.tool = Tool::Navigate;
-                self.cloud = Some(Box::new(Cloud::new(ctx, source, project, uploader, &self.shell.settings, o.since.elapsed())));
-                self.fit_new = true;
-            }
-            Err(e) if e == "Cancelled" => self.shell.say("Cancelled"),
-            Err(e) => {
-                // gone files would stay at the top of the list for ever
-                if o.location.path().is_some_and(|p| !p.exists()) {
-                    self.recent.retain(|r| *r != o.location);
-                    settings::save_recent(&self.recent);
+                Err(TryRecvError::Empty) => {
+                    self.opening = Some(o);
+                    return;
                 }
-                self.dialog = Some(Dialog::Problem { title: format!("{} can't be opened", o.location.name()), text: e });
+                Err(TryRecvError::Disconnected) => break,
             }
+        }
+        self.opened(ctx, o);
+    }
+
+    /// Clouds that are there already stay.
+    fn cancelled(&mut self, ctx: &egui::Context, o: Opening) {
+        let there = o.done.saturating_sub(1 + o.failed.len());
+        self.shell.say(if o.total > 1 && there > 0 { format!("Cancelled. {there} of {} clouds are open.", o.total) } else { "Cancelled".into() });
+        self.opened(ctx, o);
+    }
+
+    /// All clouds of an order are there, or it is known why not.
+    fn opened(&mut self, ctx: &egui::Context, o: Opening) {
+        if let [(l, e)] = o.failed.as_slice() {
+            self.dialog = Some(Dialog::Problem { title: format!("{} can't be opened", l.name()), text: e.clone() });
+        } else if !o.failed.is_empty() {
+            let list: Vec<String> = o.failed.iter().take(12).map(|(l, e)| format!("{}: {e}", l.name())).collect();
+            let more = if o.failed.len() > 12 { format!("\n… and {} more", o.failed.len() - 12) } else { String::new() };
+            self.dialog = Some(Dialog::Problem { title: format!("{} clouds can't be opened", o.failed.len()), text: list.join("\n") + &more });
+        }
+        let Some(world) = &mut self.world else { return };
+        if let Some(all) = o.part_of {
+            self.shell.say(format!("{} of {all} clouds are open", o.done.saturating_sub(o.failed.len())));
+        } else if o.progress.thinning() > 1 {
+            self.shell.say(format!("Shown is 1 of every {} points", o.progress.thinning()));
+        }
+        let scene = world.addresses();
+        if scene != self.listed {
+            // a scene that has grown takes the place of what it was
+            let before = std::mem::take(&mut self.listed);
+            self.recent.retain(|r| *r != before || before.is_empty());
+            settings::remember(&mut self.recent, &scene);
+            self.listed = scene;
+            self.kept = None;
+        }
+        if let Some(l) = &o.left {
+            return l.complete(world, ctx);
+        }
+        // where the new ones are, compared with what was there before
+        if o.added.is_empty() {
+            return;
+        }
+        self.home = false;
+        let (far, _) = world.far_away(&o.added);
+        // a cloud in the same place, such as another survey of it, leaves the view alone
+        let mut old = Aabb::empty();
+        for b in world.layers.iter().filter(|l| !o.added.contains(&l.id)).map(Layer::bounds) {
+            let more = glam::DVec3::splat(b.max_extent() * 0.1);
+            old.include(b.min - more);
+            old.include(b.max + more);
+        }
+        if far.is_empty() && !self.fit_new && !old.contains_box(&world.bounds()) {
+            world.fit();
+        }
+        let differ = world.layers.windows(2).any(|w| w[0].source.info().crs.differs_from(&w[1].source.info().crs));
+        let away = match far.as_slice() {
+            [] => String::new(),
+            [one] => format!("{} lies far away from the others. The target beside its name goes there.", world.layer(*one).map_or("One", |l| l.name())),
+            more => format!("{} of them lie far away from the others. The target beside a name goes there.", more.len()),
+        };
+        let text = match (differ, far.is_empty()) {
+            (false, true) => return,
+            (false, false) => away,
+            (true, false) => format!("These clouds have different coordinate systems. {away}"),
+            (true, true) => "These clouds have different coordinate systems. They are shown at the coordinates in their files, so they may not lie on top of each other.".into(),
+        };
+        self.shell.settings.panel |= !far.is_empty();
+        self.shell.note_for_long(text);
+    }
+
+    /// Notes that could not be saved beside their cloud go to the documents. False if that doesn't work either.
+    fn keep_notes(shell: &mut Shell, l: &mut Layer) -> Result<(), String> {
+        l.notes.save_now();
+        if l.notes.is_saved() {
+            return Ok(());
+        }
+        let info = l.source.info().clone();
+        l.notes.move_to_documents(&info.location, &info.display_name);
+        l.notes.save_now();
+        if !l.notes.is_saved() {
+            let error = l.notes.error.clone().unwrap_or_default();
+            return Err(format!("{error}\n\nThey can't be written beside the cloud, nor in your documents. So this cloud stays open."));
+        }
+        shell.warn(format!("The notes of {} could not be saved beside it. They are in {}", info.display_name, l.notes.path.display()));
+        Ok(())
+    }
+
+    /// Ends the scene. False if its notes would be lost.
+    fn close_scene(&mut self, frame: &eframe::Frame) -> bool {
+        self.keep_scene(frame);
+        if let Some(w) = &mut self.world {
+            for l in &mut w.layers {
+                if let Err(text) = Self::keep_notes(&mut self.shell, l) {
+                    self.dialog = Some(Dialog::Problem { title: "The notes are not saved".into(), text });
+                    return false;
+                }
+            }
+        }
+        if let Some(r) = frame.wgpu_render_state().map(|rs| rs.renderer.clone()) {
+            if let Some(r) = r.write().callback_resources.get_mut::<Renderer>() {
+                r.forget();
+            }
+        }
+        self.world = None;
+        self.listed = Vec::new();
+        self.home = true;
+        self.shell.tool = Tool::Navigate;
+        self.shell.open = None;
+        true
+    }
+
+    fn remove(&mut self, id: u32, frame: &eframe::Frame) {
+        let Some(w) = &mut self.world else { return };
+        if w.layers.len() < 2 {
+            self.close_scene(frame);
+            return;
+        }
+        let Some(l) = w.layer_mut(id) else { return };
+        let name = l.name().to_string();
+        if let Err(text) = Self::keep_notes(&mut self.shell, l) {
+            self.dialog = Some(Dialog::Problem { title: "The notes are not saved".into(), text });
+            return;
+        }
+        w.remove(id);
+        self.listed = w.addresses();
+        settings::remember(&mut self.recent, &self.listed);
+        self.kept = None;
+        self.shell.say(format!("{name} is no longer in the scene"));
+    }
+
+    // ------------------------------------------------------------------ what the start page shows
+
+    /// Stores how the scene looks now, and asks the graphics card for its picture.
+    fn is_complete(frame: &eframe::Frame) -> bool {
+        frame.wgpu_render_state().is_some_and(|rs| rs.renderer.read().callback_resources.get::<Renderer>().is_some_and(Renderer::is_complete))
+    }
+
+    fn keep_scene(&mut self, frame: &eframe::Frame) {
+        if self.home || self.listed.is_empty() || !self.recent.contains(&self.listed) {
+            return;
+        }
+        if let Some(w) = &self.world {
+            let left = Left::of(w);
+            left.store(&self.listed);
+            self.kept = Some((left, Instant::now()));
+        }
+        // rather an old picture than one of a movement
+        if !Self::is_complete(frame) && preview::file(&self.listed, "png").exists() {
+            return;
+        }
+        if let (Some(rs), None) = (frame.wgpu_render_state(), &self.snapshot) {
+            let copied = rs.renderer.read().callback_resources.get::<Renderer>().and_then(|r| r.copy_shown(&rs.device, &rs.queue));
+            self.snapshot = copied.map(|c| (self.listed.clone(), c));
         }
     }
 
-    fn ask(&mut self, ctx: &egui::Context, frame: &eframe::Frame, what: Asked, folder: bool) {
+    fn previews(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        /// The picture is renewed that often while somebody works, in case that the program ends without a goodbye.
+        const RENEW: Duration = Duration::from_secs(12);
+        if let (Some(w), false) = (&self.world, self.home) {
+            let there = matches!(w.status, Status::Full | Status::Limited);
+            if there && !w.is_moving() && w.flight.is_none() && self.opening.is_none() && Self::is_complete(frame) {
+                match &self.kept {
+                    Some((_, since)) if since.elapsed() < RENEW => ctx.request_repaint_after(RENEW - since.elapsed()),
+                    Some((left, _)) if *left == Left::of(w) => {}
+                    _ => self.keep_scene(frame),
+                }
+            }
+        }
+        let Some((_, copied)) = &self.snapshot else { return };
+        ctx.request_repaint_after(Duration::from_millis(30));
+        if let Some(rs) = frame.wgpu_render_state() {
+            rs.device.poll(wgpu::Maintain::Poll);
+        }
+        let Some(answer) = copied.take() else { return };
+        let Some((scene, copied)) = self.snapshot.take() else { return };
+        if let Ok(rgba) = answer {
+            let (size, scenes, repaint, tell) = (copied.size, self.recent.clone(), ctx.clone(), self.start.changed());
+            std::thread::spawn(move || {
+                preview::store(&scene, size, &rgba);
+                preview::tidy(&scenes);
+                let _ = tell.send(scene);
+                repaint.request_repaint();
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------ files and pictures
+
+    fn ask(&mut self, ctx: &egui::Context, frame: &eframe::Frame, way: usize, replace: bool) {
+        match way {
+            2 => {
+                self.dialog = Some(Dialog::Link(replace));
+                self.focus_link = true;
+            }
+            _ => self.ask_files(ctx, frame, Asked::Clouds(replace), way == 1),
+        }
+    }
+
+    fn ask_files(&mut self, ctx: &egui::Context, frame: &eframe::Frame, what: Asked, folder: bool) {
         if self.asked.is_some() {
             return;
         }
         let mut d = rfd::FileDialog::new().set_parent(frame);
-        let last = self.recent.iter().find_map(|l| l.path()).and_then(|p| p.parent()).filter(|p| p.is_dir());
-        match what {
-            Asked::Open => {
-                if let Some(l) = last {
-                    d = d.set_directory(l);
-                }
-                if !folder {
-                    d = d.add_filter("Point clouds", &source::EXTENSIONS).add_filter("All files", &["*"]);
-                }
+        let save = matches!(what, Asked::Picture);
+        if save {
+            let info = self.world.as_ref().and_then(|w| w.layers.first()).map(|l| l.source.info().clone());
+            let beside = info.as_ref().and_then(|i| i.location.path()).and_then(|p| p.parent()).filter(|p| p.is_dir());
+            if let Some(folder) = self.pictures.as_deref().or(beside) {
+                d = d.set_directory(folder);
             }
-            Asked::Picture => {
-                let beside = self.cloud.as_ref().and_then(|c| c.source.info().location.path()).and_then(|p| p.parent()).filter(|p| p.is_dir());
-                if let Some(folder) = self.pictures.as_deref().or(beside) {
-                    d = d.set_directory(folder);
-                }
-                let info = self.cloud.as_ref().map(|c| c.source.info());
-                let name = info.map_or("picture".into(), |i| crate::findings::stem(&i.location, &i.display_name));
-                d = d.set_file_name(format!("{name}.png")).add_filter("PNG picture", &["png"]);
+            let name = info.as_ref().map_or("picture".into(), |i| crate::notes::stem(&i.location, &i.display_name));
+            d = d.set_file_name(format!("{name}.png")).add_filter("PNG picture", &["png"]);
+        } else {
+            let last = self.recent.iter().flatten().find_map(|l| l.path()).and_then(|p| p.parent()).filter(|p| p.is_dir());
+            if let Some(l) = last {
+                d = d.set_directory(l);
+            }
+            if !folder {
+                d = d.add_filter("Point clouds", &source::EXTENSIONS).add_filter("All files", &["*"]);
             }
         }
         let (send, receive) = channel();
         let repaint = ctx.clone();
-        let save = matches!(what, Asked::Picture);
         // in a thread of its own, or the window would freeze and forget which keys are down
         let run = move || {
-            let answer = if save { d.save_file() } else if folder { d.pick_folder() } else { d.pick_file() };
+            let answer = if save {
+                d.save_file().into_iter().collect()
+            } else if folder {
+                d.pick_folder().into_iter().collect()
+            } else {
+                d.pick_files().unwrap_or_default()
+            };
             let _ = send.send(answer);
             repaint.request_repaint();
         };
@@ -373,23 +818,25 @@ impl App {
         }
     }
 
-    fn ask_link(&mut self) {
-        self.dialog = Some(Dialog::Link);
-        self.focus_link = true;
-    }
-
     fn answers(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         if let Some((_, r)) = &self.asked {
             match r.try_recv() {
-                Ok(answer) => {
+                Ok(mut paths) => {
                     let what = self.asked.take().map(|a| a.0);
-                    match (what, answer) {
-                        (Some(Asked::Open), Some(path)) => self.open(ctx, Location::File(path)),
-                        (Some(Asked::Picture), Some(path)) => self.save_picture(ctx, frame, path),
+                    match what {
+                        Some(Asked::Clouds(replace)) if !paths.is_empty() => {
+                            paths.sort();
+                            self.open(ctx, paths.into_iter().map(Location::File).collect(), replace);
+                        }
+                        Some(Asked::Picture) => {
+                            if let Some(p) = paths.pop() {
+                                self.save_picture(ctx, frame, p);
+                            }
+                        }
                         _ => {}
                     }
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.asked = None,
+                Err(TryRecvError::Disconnected) => self.asked = None,
                 Err(_) => ctx.request_repaint_after(Duration::from_millis(100)),
             }
         }
@@ -406,8 +853,8 @@ impl App {
     }
 
     fn save_picture(&mut self, ctx: &egui::Context, frame: &eframe::Frame, path: PathBuf) {
-        let (Some(cloud), Some(rs)) = (&self.cloud, frame.wgpu_render_state()) else { return };
-        match picture::take(rs, &self.shell, cloud) {
+        let (Some(world), Some(rs)) = (&self.world, frame.wgpu_render_state()) else { return };
+        match picture::take(rs, &self.shell, world) {
             Ok(image) => {
                 let (send, receive) = channel();
                 let repaint = ctx.clone();
@@ -420,6 +867,8 @@ impl App {
             Err(e) => self.shell.warn(format!("The picture could not be made: {e:#}")),
         }
     }
+
+    // ------------------------------------------------------------------ keys
 
     fn keys(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         // a key belongs to the text that is being written, also in a number field
@@ -440,11 +889,17 @@ impl App {
             if self.dialog.is_some() {
                 continue;
             }
+            if key == Key::F11 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fills_screen(ctx)));
+                self.shell.only_view = false;
+                continue;
+            }
+            let shown = self.world.is_some() && !self.home;
             if m.command && !m.alt {
                 match key {
-                    Key::O => self.ask(ctx, frame, Asked::Open, m.shift),
-                    Key::L => self.ask_link(),
-                    Key::S if self.cloud.is_some() => self.ask(ctx, frame, Asked::Picture, false),
+                    Key::O => self.ask(ctx, frame, 0, !m.shift),
+                    Key::L => self.ask(ctx, frame, 2, !m.shift),
+                    Key::S if shown => self.ask_files(ctx, frame, Asked::Picture, false),
                     Key::Z if !writing => self.undo(),
                     _ => {}
                 }
@@ -457,32 +912,35 @@ impl App {
                 self.dialog = Some(Dialog::Keys);
                 continue;
             }
-            if key == Key::Backslash {
-                self.shell.settings.panel = !self.shell.settings.panel;
-                continue;
-            }
-            let Some(cloud) = &mut self.cloud else { continue };
+            // a button that was reached with the tab key takes these for itself
+            let on_control = ctx.memory(|m| m.focused().is_some());
+            let Some(world) = self.world.as_mut().filter(|_| shown) else { continue };
             let shell = &mut self.shell;
             if m.shift {
                 continue;
             }
             match key {
-                Key::V => view3d::choose_tool(shell, cloud, Tool::Navigate),
-                Key::P => view3d::choose_tool(shell, cloud, Tool::Inspect),
-                Key::D => view3d::choose_tool(shell, cloud, Tool::Measure),
-                Key::H => view3d::choose_tool(shell, cloud, Tool::Profile),
-                Key::A => view3d::choose_tool(shell, cloud, Tool::Pin),
-                Key::B => view3d::choose_tool(shell, cloud, Tool::Box),
-                Key::C => view3d::toggle_clip(shell, cloud),
-                Key::Z => view3d::toggle_slice(cloud),
-                Key::O => view3d::toggle_parallel(cloud),
-                Key::F | Key::R => cloud.fit(),
-                Key::Num1 => cloud.look(Preset::Plan),
-                Key::Num2 => cloud.look(Preset::Front),
-                Key::Num3 => cloud.look(Preset::Side),
-                Key::Delete if shell.tab == Tab::Findings && shell.settings.panel => {
-                    if let Some(id) = cloud.finding.clone() {
-                        panels::delete_finding(shell, cloud, &id);
+                Key::Backslash => shell.settings.panel = !shell.settings.panel,
+                Key::Space if !on_control => shell.toggle_only_view(ctx),
+                Key::Home => self.go_home(frame),
+                Key::V => cards::choose(shell, world, Tool::Navigate),
+                Key::M => cards::press(shell, world, Card::Measure),
+                Key::P => cards::press(shell, world, Card::Profile),
+                Key::N => cards::press(shell, world, Card::Notes),
+                Key::C => cards::press(shell, world, Card::Clip),
+                Key::H => cards::press(shell, world, Card::Slice),
+                Key::X => cards::press(shell, world, Card::Front),
+                Key::G => cards::press(shell, world, Card::Place),
+                Key::O => view3d::toggle_parallel(world),
+                Key::F => world.fit(),
+                Key::Num1 => world.look(Preset::Plan),
+                Key::Num2 => world.look(Preset::Front),
+                Key::Num3 => world.look(Preset::Side),
+                Key::Enter if !on_control => world.finish(ctx, shell),
+                Key::Backspace => drop(world.step_back()),
+                Key::Delete if shell.open == Some(Card::Notes) => {
+                    if let Some((layer, id)) = world.note.clone() {
+                        cards::delete_note(shell, world, layer, &id);
                     }
                 }
                 _ => {}
@@ -495,13 +953,32 @@ impl App {
             if !matches!(self.dialog, Some(Dialog::Unsaved)) {
                 self.dialog = None;
             }
-        } else if writing {
-            ctx.memory_mut(|m| m.stop_text_input());
-        } else if let Some(cloud) = &mut self.cloud {
-            if !cloud.escape() {
-                self.shell.tool = Tool::Navigate;
-            }
+            return;
         }
+        if writing {
+            return ctx.memory_mut(|m| m.stop_text_input());
+        }
+        let Some(world) = &mut self.world else { return };
+        if self.home {
+            self.home = false;
+        } else if world.escape() {
+            // one step back
+        } else if self.shell.tool != Tool::Navigate || self.shell.open.is_some() {
+            cards::choose(&mut self.shell, world, Tool::Navigate);
+        } else if self.shell.only_view {
+            self.shell.toggle_only_view(ctx);
+        } else if fills_screen(ctx) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+    }
+
+    fn go_home(&mut self, frame: &eframe::Frame) {
+        if self.home {
+            return;
+        }
+        self.keep_scene(frame);
+        self.home = true;
+        self.start.again();
     }
 
     /// Takes back the last removal that is still offered.
@@ -513,177 +990,137 @@ impl App {
     }
 
     fn act(&mut self, a: ToastAction) {
-        let Some(cloud) = &mut self.cloud else { return };
+        let Some(world) = &mut self.world else { return };
         match a {
-            ToastAction::RestoreFinding(at, f) => {
-                cloud.finding = Some(f.id.clone());
-                cloud.project.restore(at, *f);
+            ToastAction::RestoreNote(layer, at, n) => {
+                let id = n.id.clone();
+                if let Some(l) = world.layer_mut(layer) {
+                    l.notes.restore(at, *n);
+                    world.note = Some((layer, id));
+                }
             }
             ToastAction::RestoreMeasurements(all) => {
-                let new = std::mem::take(&mut cloud.measurements);
-                cloud.measurements = all.into_iter().chain(new).collect();
+                let new = std::mem::take(&mut world.measurements);
+                world.measurements = all.into_iter().chain(new).collect();
             }
         }
     }
 
+    fn wishes(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        for w in std::mem::take(&mut self.shell.wishes) {
+            match w {
+                Wish::Ask(way, replace) => self.ask(ctx, frame, way, replace),
+                Wish::Open(scene) => {
+                    let left = Left::load(&scene);
+                    self.open(ctx, scene, true);
+                    if let Some(o) = &mut self.opening {
+                        o.left = left;
+                    }
+                }
+                Wish::Remove(id) => self.remove(id, frame),
+                Wish::Back => self.home = false,
+                Wish::CloseScene => drop(self.close_scene(frame)),
+                Wish::Forget(i) => {
+                    if i < self.recent.len() {
+                        self.recent.remove(i);
+                        settings::save_recent(&self.recent);
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ the parts of the window
+
     fn top_bar(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let p = self.shell.p;
-        let bar = egui::Frame::NONE.fill(p.ground).inner_margin(Margin { left: 20, right: 14, top: 0, bottom: 0 });
+        let bar = egui::Frame::NONE.fill(p.ground).inner_margin(Margin { left: 14, right: 14, top: 0, bottom: 0 });
         egui::TopBottomPanel::top("top").exact_height(58.0).frame(bar).show_separator_line(false).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let (r, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
-                widgets::brand_mark(ui.painter(), r.center(), 16.0, p.dark);
-                ui.add_space(5.0);
-                ui.label(egui::RichText::new("PointCloud View").font(semibold(17.0)).color(p.text));
-                if let Some(c) = &self.cloud {
-                    // as many figures as there is room for beside the buttons
-                    let mut room = ui.available_width() - 580.0;
-                    ui.add_space(20.0);
-                    let figures = [(c.source.info().point_count, "points"), (c.drawn_points as u64, "in view")];
-                    for (i, (n, name)) in figures.into_iter().enumerate() {
-                        room -= stat(ui, &p, &text::count(n), name, i == 0, room);
+                let shown = self.world.is_some() && !self.home;
+                // the mark leads home
+                let name = ui.painter().layout_no_wrap("PointCloud View".into(), semibold(17.0), p.text);
+                let (r, response) = ui.allocate_exact_size(vec2(name.size().x + 58.0, 42.0), Sense::click());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Start page"));
+                if shown && response.hovered() {
+                    ui.painter().rect_filled(r, 11.0, p.hover);
+                }
+                widgets::brand_mark(ui.painter(), pos2(r.left() + 23.0, r.center().y), 16.0, p.dark);
+                ui.painter().galley(pos2(r.left() + 48.0, r.center().y - name.size().y * 0.5), name, p.text);
+                if shown && response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Start page (Home)").clicked() {
+                    self.go_home(frame);
+                }
+                if shown && widgets::icon_button(ui, &p, Icon::Home, 34.0, false, "Start page (Home)").clicked() {
+                    self.go_home(frame);
+                }
+                if let Some(w) = self.world.as_ref().filter(|_| shown) {
+                    ui.add_space(10.0);
+                    let room = ui.available_width() - 440.0;
+                    let n = w.layers.len();
+                    let used = stat(ui, &p, &text::count(w.point_count()), "points", true, room);
+                    if n > 1 {
+                        stat(ui, &p, &n.to_string(), "datasets", false, room - used);
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::icon_button(ui, &p, Icon::Help, 36.0, false, "Keys and mouse (F1)").clicked() {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    let icon = |ui: &mut Ui, icon, on, tip: &str| widgets::icon_button(ui, &p, icon, 34.0, on, tip).clicked();
+                    if icon(ui, Icon::Help, false, "Keys and mouse (F1)") {
                         self.dialog = Some(Dialog::Keys);
                     }
-                    let icon = if p.dark { Icon::Sun } else { Icon::Moon };
-                    if widgets::icon_button(ui, &p, icon, 36.0, false, "Light or dark").clicked() {
+                    if icon(ui, if p.dark { Icon::Sun } else { Icon::Moon }, false, "Light or dark") {
                         self.shell.settings.theme = self.shell.settings.theme.other();
                         self.shell.p = self.shell.settings.theme.palette();
                         theme::apply(ctx, self.shell.settings.theme);
                     }
-                    if self.cloud.is_some() {
-                        let on = self.shell.settings.panel;
-                        if widgets::icon_button(ui, &p, Icon::Panel, 36.0, on, "Show or hide the panel (\\)").clicked() {
-                            self.shell.settings.panel = !on;
-                        }
-                        ui.add_space(4.0);
-                        if Button::new("Picture").icon(Icon::Camera).height(34.0).show(ui, &p).on_hover_text("Save the view as a PNG file (Ctrl+S)").clicked() {
-                            self.ask(ctx, frame, Asked::Picture, false);
-                        }
-                        self.open_buttons(ui, ctx, frame, 34.0);
+                    let full = fills_screen(ctx);
+                    if icon(ui, if full { Icon::SmallScreen } else { Icon::FullScreen }, false, if full { "Back to a window (F11)" } else { "Fill the screen (F11)" }) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
                     }
-                });
-            });
-        });
-    }
-
-    fn open_buttons(&mut self, ui: &mut Ui, ctx: &egui::Context, frame: &eframe::Frame, height: f32) {
-        let p = self.shell.p;
-        // right to left in the top bar, so the main one comes first
-        let mut order = vec![0, 1, 2];
-        if ui.layout().main_dir() == egui::Direction::RightToLeft {
-            order.reverse();
-        }
-        let button = |ui: &mut Ui, text: &str, icon, kind, tip: &str| Button::new(text).icon(icon).kind(kind).height(height).show(ui, &p).on_hover_text(tip).clicked();
-        for i in order {
-            match i {
-                0 if button(ui, "Open file", Icon::File, Kind::Primary, "COPC, LAS, LAZ, E57, PLY, PCD, PTS, PTX, XYZ, TXT, CSV (Ctrl+O)") => {
-                    self.ask(ctx, frame, Asked::Open, false)
-                }
-                1 if button(ui, "Potree folder", Icon::Folder, Kind::Normal, "A folder made by PotreeConverter 2 (Ctrl+Shift+O)") => {
-                    self.ask(ctx, frame, Asked::Open, true)
-                }
-                2 if button(ui, "Link", Icon::Link, Kind::Normal, "A COPC file or Potree cloud on a web server (Ctrl+L)") => {
-                    self.ask_link()
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn start_page(&mut self, ui: &mut Ui, ctx: &egui::Context, frame: &eframe::Frame, rect: Rect) {
-        let p = self.shell.p;
-        let t = self.started.elapsed().as_secs_f32();
-        widgets::dot_field(ui.painter(), rect, t, if p.dark { Color32::from_rgb(0xB6, 0xC0, 0xCB) } else { p.control });
-        // a cloud is coming, `progress_card` tells how far it is
-        if self.opening.is_some() {
-            return;
-        }
-        // calm, and only while somebody can see it
-        if ctx.input(|i| i.focused) {
-            ctx.request_repaint_after(Duration::from_millis(40));
-        }
-        let recent = self.recent.len().min(5) as f32;
-        let height = 250.0 + if recent > 0.0 { 34.0 + recent * 38.0 } else { 0.0 };
-        let place = Rect::from_center_size(rect.center(), vec2(520.0f32.min(rect.width() - 24.0), height.min(rect.height() - 16.0)));
-        let mut open = None;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
-            let card = egui::Frame::NONE.fill(p.glass).stroke(stroke(1.0, p.border)).corner_radius(16);
-            card.show(ui, |ui| {
-                ui.set_width(place.width());
-                ui.vertical_centered(|ui| {
-                    ui.add_space(22.0);
-                    let (r, _) = ui.allocate_exact_size(vec2(58.0, 58.0), Sense::hover());
-                    widgets::brand_mark(ui.painter(), r.center(), 27.0, p.dark);
+                    if !shown {
+                        return;
+                    }
+                    if icon(ui, Icon::Panel, self.shell.settings.panel, "Show or hide the panel (\\)") {
+                        self.shell.settings.panel = !self.shell.settings.panel;
+                    }
+                    if icon(ui, Icon::Camera, false, "Save the view as a PNG file (Ctrl+S)") {
+                        self.ask_files(ctx, frame, Asked::Picture, false);
+                    }
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new("Open a point cloud").font(regular(21.0)).color(p.text));
-                    ui.add_space(3.0);
-                    ui.label(egui::RichText::new("COPC and Potree clouds of any size open at once.\nLAS, LAZ, E57, PLY, PCD and text files are read first.").font(regular(13.0)).color(p.muted));
-                    ui.add_space(12.0);
-                });
-                // in the middle, with the width that they had in the last picture
-                let id = ui.id().with("open buttons");
-                let width = ui.data(|d| d.get_temp(id)).unwrap_or(321.0f32);
-                let now = ui.horizontal(|ui| {
-                    ui.add_space(((place.width() - width) * 0.5).max(8.0));
-                    ui.scope(|ui| self.open_buttons(ui, ctx, frame, 34.0)).response.rect.width()
-                });
-                ui.data_mut(|d| d.insert_temp(id, now.inner));
-                ui.add_space(8.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new("Or drop a file or folder anywhere on this window.").font(regular(12.0)).color(p.faint));
-                });
-                ui.add_space(14.0);
-                if self.recent.is_empty() {
-                    return;
-                }
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for l in self.recent.iter().take(5) {
-                    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
-                    ui.painter().hline(r.x_range(), r.top(), stroke(1.0, p.rule));
-                    if response.hovered() {
-                        ui.painter().rect_filled(r, 0.0, p.hover);
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if let Some(way) = open_menu(ui, &p, Button::new("Add").icon(Icon::Plus).height(34.0), "Show another cloud together with this one (Ctrl+Shift+O)") {
+                        self.shell.wishes.push(Wish::Ask(way, false));
                     }
-                    icons::paint(ui.painter(), if l.is_url() { Icon::Link } else { Icon::Cube }, pos2(r.left() + 28.0, r.center().y), 16.0, p.muted);
-                    let line = |text: String, font, colour, room: f32| {
-                        let mut job = egui::text::LayoutJob::simple_singleline(text, font, colour);
-                        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
-                        ui.fonts(|f| f.layout_job(job))
-                    };
-                    let name = line(l.name(), medium(12.8), p.text, r.width() * 0.52);
-                    let width = name.size().x;
-                    ui.painter().galley(pos2(r.left() + 46.0, r.center().y - name.size().y * 0.5), name, p.text);
-                    let folder = line(l.folder().to_string(), regular(11.6), p.faint, r.width() - width - 82.0);
-                    ui.painter().galley(pos2(r.right() - 16.0 - folder.size().x, r.center().y - folder.size().y * 0.5), folder, p.faint);
-                    if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(l.to_string()).clicked() {
-                        open = Some(l.clone());
+                    if let Some(way) = open_menu(ui, &p, Button::new("Open").icon(Icon::File).kind(Kind::Primary).height(34.0), "Open something else (Ctrl+O)") {
+                        self.shell.wishes.push(Wish::Ask(way, true));
                     }
-                }
+                });
             });
         });
-        if let Some(l) = open {
-            self.open(ctx, l);
-        }
     }
 
     fn progress_card(&mut self, ui: &mut Ui, rect: Rect) {
         let Some(o) = &self.opening else { return };
         // most clouds open faster than a message can be read
-        if o.since.elapsed() < Duration::from_millis(250) {
+        if o.since.elapsed() < Duration::from_millis(250) || o.ask.is_some() {
             return;
         }
         let p = self.shell.p;
         let (stage, share) = o.progress.state();
-        let place = Rect::from_center_size(rect.center(), vec2(380.0, 128.0));
+        let size = vec2(380.0, 128.0);
+        // clouds can be looked at while others are still coming in
+        let place = if self.home || self.world.is_none() {
+            Rect::from_center_size(rect.center(), size)
+        } else {
+            Rect::from_center_size(rect.center_bottom() - vec2(0.0, size.y * 0.5 + 58.0), size)
+        };
         ui.interact(place, ui.id().with("progress"), Sense::click_and_drag());
         ui.painter().rect(place, 16.0, p.card, stroke(1.0, p.border), StrokeKind::Inside);
         let mut cancel = false;
         ui.scope_builder(egui::UiBuilder::new().max_rect(place.shrink2(vec2(20.0, 16.0))), |ui| {
-            ui.add(egui::Label::new(egui::RichText::new(o.location.name()).font(medium(14.0)).color(p.text)).truncate());
+            let name = if o.total > 1 { format!("{} of {} clouds", (o.done + 1).min(o.total), o.total) } else { o.name.clone() };
+            ui.add(egui::Label::new(egui::RichText::new(name).font(medium(14.0)).color(p.text)).truncate());
             let mut text = stage.to_string();
             if let Some(s) = share {
                 text += &format!("  {:.0} %", s * 100.0);
@@ -691,7 +1128,8 @@ impl App {
             ui.label(egui::RichText::new(text).font(regular(12.5)).color(p.muted));
             ui.add_space(3.0);
             let width = ui.available_width();
-            widgets::progress(ui, &p, share, width);
+            let all = if o.total > 1 { Some((o.done as f32 + share.unwrap_or(0.0)) / o.total as f32) } else { share };
+            widgets::progress(ui, &p, all, width);
             ui.add_space(3.0);
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 cancel = Button::new("Cancel").kind(Kind::Ghost).show(ui, &p).clicked();
@@ -700,19 +1138,23 @@ impl App {
         if cancel {
             o.progress.cancel();
             // a slow server doesn't have to be waited for
-            if o.location.is_url() {
-                self.opening = None;
+            if o.remote {
+                if let Some(mut o) = self.opening.take() {
+                    // as if its answer had been that it is cancelled
+                    o.done += 1;
+                    self.cancelled(ui.ctx(), o);
+                }
             }
         }
     }
 
     fn foot(&self, ui: &mut Ui, rect: Rect) {
-        let (p, Some(c)) = (self.shell.p, &self.cloud) else { return };
-        let unit = c.unit();
+        let (p, Some(w)) = (self.shell.p, &self.world) else { return };
+        let unit = w.unit();
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(16.0, 0.0))).layout(Layout::left_to_right(Align::Center)));
         let word = |ui: &mut Ui, t: String, font, colour| ui.add(egui::Label::new(egui::RichText::new(t).font(font).color(colour)).truncate());
         ui.spacing_mut().item_spacing.x = 7.0;
-        match &c.hover {
+        match &w.hover {
             Some(h) => {
                 for (name, v) in [("E", h.pos.x), ("N", h.pos.y), ("Z", h.pos.z)] {
                     word(&mut ui, name.into(), regular(11.5), p.faint);
@@ -726,14 +1168,20 @@ impl App {
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let (waiting, busy) = c.stream.pending();
-            if waiting + busy > 0 {
-                ui.add(egui::Spinner::new().size(12.0).color(p.muted));
-                let n = waiting + busy;
-                word(ui, format!("Reading {n} node{}", text::s(n)), regular(11.8), p.muted);
-                ui.add_space(8.0);
+            let (status, more) = panels::status(w);
+            let loading = w.status == Status::Loading;
+            // the same width for every state, or what is beside it would jump
+            let (r, response) = ui.allocate_exact_size(vec2(94.0, 20.0), Sense::hover());
+            let colour = if loading { p.warning.1 } else if w.status == Status::Full { p.positive.1 } else { p.muted };
+            ui.painter().circle_filled(pos2(r.left() + 5.0, r.center().y), 3.5, colour);
+            let text = if loading { format!("{status} {more}") } else { status.to_string() };
+            ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, text, regular(11.8), p.muted);
+            if !loading {
+                response.on_hover_text(more);
             }
-            let crs = c.source.info().crs.label();
+            word(ui, format!("{} points in view", text::count(w.drawn_points() as u64)), regular(11.8), p.muted);
+            ui.add_space(8.0);
+            let crs = w.crs().map(|c| c.label()).unwrap_or_default();
             if ui.available_width() > 140.0 {
                 word(ui, if crs.is_empty() { "No coordinate system".into() } else { crs }, regular(11.8), p.faint);
             }
@@ -798,15 +1246,16 @@ impl App {
         };
         let body = |ui: &mut Ui, t: &str| ui.add(egui::Label::new(egui::RichText::new(t).font(regular(13.0)).color(p.text_2)).wrap());
         let mut close = false;
-        let mut open = None;
+        let mut open: Option<(Scene, bool)> = None;
+        let mut answer: Option<Answer> = None;
         match dialog {
             Dialog::Keys => {
                 let r = modal.show(ctx, |ui| {
-                    ui.set_width(660.0f32.min(ctx.screen_rect().width() - 90.0));
+                    ui.set_width(700.0f32.min(ctx.screen_rect().width() - 90.0));
                     title(ui, "Keys and mouse");
                     ui.columns(2, |c| {
-                        for (ui, list) in c.iter_mut().zip([&KEYS[..14], &KEYS[14..]]) {
-                            egui::Grid::new(list.as_ptr()).num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
+                        for (ui, list) in c.iter_mut().zip([&KEYS[..19], &KEYS[19..]]) {
+                            egui::Grid::new(list.as_ptr()).num_columns(2).spacing([14.0, 5.0]).show(ui, |ui| {
                                 for (keys, what) in list {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 3.0;
@@ -818,16 +1267,21 @@ impl App {
                             });
                         }
                     });
-                    ui.add_space(12.0);
-                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| close = Button::new("Close").height(34.0).show(ui, &p).clicked());
+                    ui.add_space(10.0);
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        close = Button::new("Close").height(34.0).show(ui, &p).clicked();
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.label(egui::RichText::new(format!("PointCloud View {}", env!("CARGO_PKG_VERSION"))).font(regular(11.8)).color(p.faint));
+                        });
+                    });
                 });
                 close |= r.should_close();
             }
-            Dialog::Link => {
+            Dialog::Link(replace) => {
                 let r = modal.show(ctx, |ui| {
                     ui.set_width(520.0f32.min(ctx.screen_rect().width() - 90.0));
-                    title(ui, "Open a link");
-                    body(ui, "The address of a COPC file (.copc.laz) or of a Potree 2.0 folder. Only the parts that you look at are downloaded. Signed links from S3 and Azure work too.");
+                    title(ui, if *replace { "Open a link" } else { "Add a link" });
+                    body(ui, "The address of a COPC file (.copc.laz), a virtual point cloud (.vpc) or a Potree 2.0 folder. Only the parts that you look at are downloaded. Signed links from S3 and Azure work too.");
                     ui.add_space(8.0);
                     let width = ui.available_width();
                     let field = widgets::text_field(ui, &p, &mut self.link, "https://…", width);
@@ -844,14 +1298,76 @@ impl App {
                     }
                     ui.add_space(12.0);
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        let go = ui.add_enabled_ui(usable, |ui| Button::new("Open").kind(Kind::Primary).height(34.0).show(ui, &p).clicked()).inner;
+                        let name = if *replace { "Open" } else { "Add" };
+                        let go = ui.add_enabled_ui(usable, |ui| Button::new(name).kind(Kind::Primary).height(34.0).show(ui, &p).clicked()).inner;
                         close = Button::new("Cancel").kind(Kind::Ghost).height(34.0).show(ui, &p).clicked();
                         if usable && (go || enter) {
-                            open = Some(location);
+                            open = Some((vec![location], *replace));
                         }
                     });
                 });
                 close |= r.should_close();
+            }
+            Dialog::Dropped(files) => {
+                let r = modal.show(ctx, |ui| {
+                    ui.set_width(460.0f32.min(ctx.screen_rect().width() - 90.0));
+                    let name = files.first().map(Location::name).unwrap_or_default();
+                    title(ui, &if files.len() > 1 { format!("{} clouds", files.len()) } else { name });
+                    body(ui, "Show it together with what is open, or open it instead?");
+                    ui.add_space(14.0);
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        if Button::new("Add to the scene").icon(Icon::Plus).kind(Kind::Primary).height(34.0).show(ui, &p).clicked() {
+                            open = Some((files.clone(), false));
+                        }
+                        if Button::new("Open instead").height(34.0).show(ui, &p).clicked() {
+                            open = Some((files.clone(), true));
+                        }
+                        close = Button::new("Cancel").kind(Kind::Ghost).height(34.0).show(ui, &p).clicked();
+                    });
+                });
+                close |= r.should_close();
+            }
+            Dialog::Costly(cost) => {
+                let r = modal.show(ctx, |ui| {
+                    ui.set_width(560.0f32.min(ctx.screen_rect().width() - 90.0));
+                    let (t, text) = costly(cost);
+                    title(ui, &t);
+                    body(ui, &text);
+                    ui.add_space(14.0);
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        let mut kind = Kind::Primary;
+                        if cost.clouds > 1 && !cost.part.is_empty() {
+                            let n = cost.part.len();
+                            let name = if n == 1 { "Open 1 of them".to_string() } else { format!("Open {n} of them") };
+                            if Button::new(&name).kind(kind).height(34.0).show(ui, &p).clicked() {
+                                answer = Some(Answer::Part);
+                            }
+                            kind = Kind::Normal;
+                        }
+                        if let Some(thin) = cost.thin {
+                            let name = match (thin, cost.remote) {
+                                (1, _) => format!("Download {}", text::bytes(cost.bytes)),
+                                (n, true) => format!("Download {}, show 1 of {n} points", text::bytes(cost.bytes)),
+                                (n, false) => format!("Open all, 1 of {n} points"),
+                            };
+                            if Button::new(&name).kind(kind).height(34.0).show(ui, &p).clicked() {
+                                answer = Some(Answer::All);
+                            }
+                        }
+                        close = Button::new("Cancel").kind(Kind::Ghost).height(34.0).show(ui, &p).clicked();
+                    });
+                });
+                close |= r.should_close();
+                if close || answer.is_some() {
+                    if let Some(o) = &mut self.opening {
+                        if let (Some(say), Some(a)) = (o.ask.take(), answer) {
+                            o.part_of = (a == Answer::Part).then_some(cost.clouds);
+                            let _ = say.send(a);
+                        }
+                        o.since = Instant::now();
+                    }
+                    close = true;
+                }
             }
             Dialog::Problem { title: t, text } => {
                 let r = modal.show(ctx, |ui| {
@@ -866,16 +1382,18 @@ impl App {
             Dialog::Unsaved => {
                 modal.show(ctx, |ui| {
                     ui.set_width(500.0f32.min(ctx.screen_rect().width() - 90.0));
-                    title(ui, "The findings are not saved");
-                    let error = self.cloud.as_ref().and_then(|c| c.project.error.clone()).unwrap_or_default();
-                    let error = error.trim_start_matches("The findings are not saved: ");
+                    title(ui, "The notes are not saved");
+                    let layers = self.world.iter_mut().flat_map(|w| &mut w.layers).filter(|l| !l.notes.is_saved());
+                    let mut layers: Vec<&mut Layer> = layers.collect();
+                    let error = layers.first().and_then(|l| l.notes.error.clone()).unwrap_or_default();
+                    let error = error.trim_start_matches("The notes are not saved: ");
                     body(ui, &format!("{error}\n\nThey can be kept in your documents instead. This program finds them there when you open the cloud again."));
                     ui.add_space(14.0);
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                         if Button::new("Keep in Documents").kind(Kind::Primary).height(34.0).show(ui, &p).clicked() {
-                            if let Some(c) = &mut self.cloud {
-                                let info = c.source.info().clone();
-                                c.project.move_to_documents(&info.location, &info.display_name);
+                            for l in &mut layers {
+                                let info = l.source.info().clone();
+                                l.notes.move_to_documents(&info.location, &info.display_name);
                             }
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
@@ -891,21 +1409,23 @@ impl App {
         if close {
             self.dialog = None;
         }
-        if let Some(l) = open {
-            self.open(ctx, l);
+        if let Some((scene, replace)) = open {
+            self.open(ctx, scene, replace);
         }
     }
 
+    // ------------------------------------------------------------------ what comes from outside
+
     fn listen_to_card(&mut self, ctx: &egui::Context) {
         if crate::CARD_LOST.load(Ordering::Relaxed) {
-            // nothing can be drawn any more, so all that is left is to look after the findings
+            // nothing can be drawn any more, so all that is left is to look after the notes
             if !self.closing {
                 self.closing = true;
-                if let Some(c) = &mut self.cloud {
-                    c.project.save_now();
-                    if !c.project.is_saved() {
-                        let info = c.source.info().clone();
-                        c.project.move_to_documents(&info.location, &info.display_name);
+                for l in self.world.iter_mut().flat_map(|w| &mut w.layers) {
+                    l.notes.save_now();
+                    if !l.notes.is_saved() {
+                        let info = l.source.info().clone();
+                        l.notes.move_to_documents(&info.location, &info.display_name);
                     }
                 }
                 crate::show_error(crate::CARD_LOST_TEXT);
@@ -913,9 +1433,18 @@ impl App {
             }
             return;
         }
+        {
+            let mut r = self.report.lock().unwrap_or_else(|e| e.into_inner());
+            for (work, ms) in r.times.drain(..) {
+                self.shell.tuner.learn(work, ms);
+            }
+        }
         let list = std::mem::take(&mut *self.complaints.lock().unwrap_or_else(|e| e.into_inner()));
         if list.full {
-            self.shell.settings.memory = (self.shell.settings.memory * 0.5).max(256.0);
+            self.shell.tuner.less_room();
+            if self.shell.settings.detail == Detail::Own {
+                self.shell.settings.memory = (self.shell.settings.memory * 0.5).max(256.0);
+            }
             self.shell.warn("The memory of the graphics card is full. Less of it is used for points from now on.");
         }
         if let Some(e) = list.other {
@@ -923,22 +1452,26 @@ impl App {
         }
     }
 
-    /// Findings must not get lost when the window is closed.
+    /// Notes must not get lost when the window is closed.
     fn closing(&mut self, ctx: &egui::Context) {
         if !ctx.input(|i| i.viewport().close_requested()) || self.closing {
             return;
         }
-        if let Some(c) = &mut self.cloud {
-            c.project.save_now();
-            if !c.project.is_saved() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.dialog = Some(Dialog::Unsaved);
-            }
+        let mut lost = false;
+        for l in self.world.iter_mut().flat_map(|w| &mut w.layers) {
+            l.notes.save_now();
+            lost |= !l.notes.is_saved();
+        }
+        if lost {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.dialog = Some(Dialog::Unsaved);
         }
     }
 
     fn keep_settings(&mut self, ctx: &egui::Context) {
-        if let Some((size, maximized)) = ctx.input(|i| Some((i.viewport().inner_rect?.size(), i.viewport().maximized.unwrap_or(false)))) {
+        let window = ctx.input(|i| Some((i.viewport().inner_rect?.size(), i.viewport().maximized.unwrap_or(false), i.viewport().fullscreen.unwrap_or(false))));
+        // the whole screen is for now, not for the next start
+        if let Some((size, maximized, false)) = window {
             self.shell.settings.maximized = maximized;
             if !maximized {
                 self.shell.settings.window = Some([size.x.round(), size.y.round()]);
@@ -964,45 +1497,55 @@ impl App {
             let paste = i.events.iter().find_map(|e| if let egui::Event::Paste(t) = e { Some(t.clone()) } else { None });
             (i.raw.dropped_files.clone(), paste)
         });
-        if let Some(path) = files.iter().find_map(|f| f.path.clone()) {
-            if files.len() > 1 {
-                self.shell.say("One cloud at a time: only the first of the files is opened.");
-            }
-            self.open(ctx, Location::File(path));
-        }
+        let mut scene: Scene = files.into_iter().filter_map(|f| f.path).map(Location::File).collect();
         // a copied address can be pasted right into the window
         let writing = ctx.memory(|m| m.focused().is_some()) || self.dialog.is_some();
-        if let Some(l) = text.filter(|_| !writing).map(|t| Location::parse(&t)).filter(|l| l.is_url()) {
-            self.open(ctx, l);
+        scene.extend(text.filter(|_| !writing).map(|t| Location::parse(&t)).filter(Location::is_url));
+        if scene.is_empty() {
+            return;
+        }
+        if self.world.is_some() && !self.home {
+            self.dialog = Some(Dialog::Dropped(scene));
+        } else {
+            self.open(ctx, scene, true);
         }
     }
 }
 
-const KEYS: [(&str, &str); 28] = [
+const KEYS: [(&str, &str); 37] = [
     ("Drag", "Turn the view around that point"),
     ("Right_drag", "Move (or Shift and drag)"),
     ("Wheel", "Zoom to the cursor"),
     ("Double-click", "Put a point in the middle"),
-    ("Arrow_keys", "Move"),
+    ("Click", "Values of a point"),
+    ("Right-click", "What to do with a point"),
+    ("W A S D", "Walk (faster with Shift)"),
+    ("Q E", "Down and up"),
+    ("Arrow_keys", "Move the picture"),
     ("Page_Up Page_Down", "Zoom"),
-    ("F", "Show the whole cloud"),
+    ("F", "Show everything"),
     ("1 2 3", "Plan, front, side"),
     ("O", "Parallel or perspective view"),
-    ("Z", "Height slice on or off"),
-    ("C", "Clipping box on or off"),
+    ("Space", "Only the view, on the whole screen"),
+    ("F11", "Fill the screen"),
     ("\\", "Panel on or off"),
+    ("Home", "Start page"),
     ("Esc", "Step back"),
     ("F1", "This page"),
-    ("V", "Navigate"),
-    ("P", "Values of a point"),
-    ("D", "Measure a distance"),
-    ("H", "Profile between two points"),
-    ("A", "Add a point finding"),
-    ("B", "Add a box finding"),
-    ("Del", "Delete the chosen finding"),
-    ("Ctrl Z", "Take back a deletion"),
-    ("Ctrl O", "Open a file"),
-    ("Ctrl Shift O", "Open a Potree folder"),
+    ("V", "Move around"),
+    ("M", "Measure"),
+    ("Enter", "End a path or an area"),
+    ("Backspace", "Take back its last point"),
+    ("P", "Profile between two points"),
+    ("N", "Add a note"),
+    ("Del", "Delete the open note"),
+    ("H", "Height slice on or off"),
+    ("C", "Clipping box on or off"),
+    ("X", "Look through what is close"),
+    ("G", "Go to coordinates"),
+    ("Ctrl Z", "Take back a removal"),
+    ("Ctrl O", "Open files"),
+    ("Ctrl Shift O", "Add files to the scene"),
     ("Ctrl L", "Open a link"),
     ("Ctrl V", "Open a copied link"),
     ("Ctrl S", "Save a picture"),
@@ -1031,75 +1574,107 @@ fn stat(ui: &mut Ui, p: &Palette, value: &str, name: &str, first: bool, room: f3
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.shell.speed.frame(ctx.requested_repaint_last_pass());
+        if std::mem::take(&mut self.maximize) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        }
         self.closing(ctx);
         self.receive(ctx, frame);
         self.answers(ctx, frame);
         self.dropped(ctx);
         self.keys(ctx, frame);
         self.listen_to_card(ctx);
-        if self.shell.settings.ramp != self.shell.table_ramp {
-            self.shell.table_ramp = self.shell.settings.ramp;
-            self.shell.colour_table = Colours::table(self.shell.settings.ramp);
+        self.previews(ctx, frame);
+        let s = &self.shell.settings;
+        let wanted = (s.ramp, s.reverse, s.steps);
+        if wanted != self.shell.table_of {
+            self.shell.table_of = wanted;
+            self.shell.colour_table = Colours::table(wanted.0, wanted.1, wanted.2);
         }
-        if let Some(c) = &mut self.cloud {
-            c.tick(ctx, &mut self.shell);
+        if let Some(w) = &mut self.world {
+            w.tick(ctx, &mut self.shell);
         }
 
         let p = self.shell.p;
-        self.top_bar(ctx, frame);
-        let ground = |left, right, bottom| egui::Frame::NONE.fill(p.ground).inner_margin(Margin { left, right, top: 0, bottom });
+        let shown = self.world.is_some() && !self.home;
+        if !shown && self.shell.only_view {
+            self.shell.toggle_only_view(ctx);
+        }
+        let only_view = self.shell.only_view && shown;
+        if !only_view {
+            self.top_bar(ctx, frame);
+        }
+        let ground = |left, right, bottom| {
+            let margin = if only_view { Margin::ZERO } else { Margin { left, right, top: 0, bottom } };
+            egui::Frame::NONE.fill(p.ground).inner_margin(margin)
+        };
         let card = |ui: &mut Ui| {
             let r = ui.max_rect();
             ui.painter().rect(r, 16.0, p.card, stroke(1.0, p.border), StrokeKind::Inside);
             ui.set_clip_rect(r.shrink(1.0));
         };
-        if let (Some(cloud), true) = (&mut self.cloud, self.shell.settings.panel) {
+        let panel = self.shell.settings.panel && shown && !only_view;
+        if let (Some(world), true) = (&mut self.world, panel) {
             egui::SidePanel::right("panel").exact_width(374.0).resizable(false).show_separator_line(false).frame(ground(12, 14, 14)).show(ctx, |ui| {
                 card(ui);
-                panels::show(ui, &mut self.shell, cloud);
+                panels::show(ui, &mut self.shell, world);
             });
         }
-        let gap = if self.cloud.is_some() && self.shell.settings.panel { 0 } else { 14 };
-        if let Some(cloud) = self.cloud.as_mut().filter(|c| c.profile.is_some() && c.profile_view.open) {
+        let gap = if panel { 0 } else { 14 };
+        let mut below = 14;
+        if let Some(world) = self.world.as_mut().filter(|w| shown && w.profile.is_some() && w.profile_view.open) {
+            below = 12;
             egui::TopBottomPanel::bottom("profile").resizable(true).show_separator_line(false).default_height(250.0).height_range(150.0..=560.0).frame(ground(14, gap, 14)).show(ctx, |ui| {
                 card(ui);
-                profile_view::show(ui, &mut self.shell, cloud);
+                profile_view::show(ui, &mut self.shell, world);
             });
         }
-        let below = if self.cloud.as_ref().is_some_and(|c| c.profile.is_some() && c.profile_view.open) { 12 } else { 14 };
-        let shown = egui::CentralPanel::default().frame(ground(14, gap, below)).show(ctx, |ui| {
+        let stage = egui::CentralPanel::default().frame(ground(14, gap, below)).show(ctx, |ui| {
             let rect = ui.max_rect();
-            ui.painter().rect_filled(rect, 16.0, p.card);
+            ui.painter().rect_filled(rect, if only_view { 0.0 } else { 16.0 }, p.card);
             let border = stroke(1.0, p.border);
             let mut stage = rect;
-            if let Some(mut cloud) = self.cloud.take() {
-                stage.set_bottom(rect.bottom() - 34.0);
+            if let Some(mut world) = self.world.take_if(|_| shown) {
+                if !only_view {
+                    stage.set_bottom(rect.bottom() - 34.0);
+                }
                 if std::mem::take(&mut self.fit_new) {
-                    cloud.camera.fit(room(glam::dvec2(stage.width() as f64, stage.height() as f64)), false);
+                    let room = room(glam::dvec2(stage.width() as f64, stage.height() as f64));
+                    let others: Vec<u32> = world.layers.iter().skip(1).map(|l| l.id).collect();
+                    match world.far_away(&others) {
+                        (far, _) if far.is_empty() => world.camera.fit(room, false),
+                        (_, near) => world.camera.fit_box(near, room, false),
+                    }
                 }
                 // the picture of the points has square corners, so the two at the top are painted over
-                view3d::show(ui, &mut self.shell, &mut cloud, stage);
-                self.cloud = Some(cloud);
-                ui.painter().hline(stage.x_range(), stage.bottom() + 0.5, border);
-                self.foot(ui, Rect::from_min_max(pos2(rect.left(), stage.bottom()), rect.max));
+                view3d::show(ui, &mut self.shell, &mut world, stage);
+                self.world = Some(world);
+                if !only_view {
+                    ui.painter().hline(stage.x_range(), stage.bottom() + 0.5, border);
+                    self.foot(ui, Rect::from_min_max(pos2(rect.left(), stage.bottom()), rect.max));
+                }
             } else {
-                self.start_page(ui, ctx, frame, rect.shrink(1.0));
+                let open = self.world.is_some().then(|| self.listed.clone());
+                self.start.show(ui, &mut self.shell, rect.shrink(1.0), &self.recent, open, self.opening.is_some());
             }
-            widgets::round_corners(ui.painter(), rect, 16.0, p.ground, border);
+            if !only_view {
+                widgets::round_corners(ui.painter(), rect, 16.0, p.ground, border);
+            }
             self.progress_card(ui, stage);
             if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
                 ui.painter().rect(rect.shrink(10.0), 14.0, p.scrim, stroke(2.0, p.accent), StrokeKind::Inside);
-                ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Drop to open", regular(22.0), Color32::WHITE);
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, if shown { "Drop to open or to add" } else { "Drop to open" }, regular(22.0), Color32::WHITE);
             }
             stage
         });
-        self.toasts(ctx, shown.inner.right_bottom() - vec2(if self.cloud.is_some() { 64.0 } else { 14.0 }, 14.0));
+        self.toasts(ctx, stage.inner.right_bottom() - vec2(if shown { 64.0 } else { 14.0 }, 14.0));
         self.dialogs(ctx);
+        self.wishes(ctx, frame);
         self.keep_settings(ctx);
 
-        let title = match &self.cloud {
-            Some(c) => format!("{} – PointCloud View", c.source.info().display_name),
-            None => "PointCloud View".to_string(),
+        let title = match self.world.as_ref().filter(|_| shown).map(|w| w.layers.as_slice()) {
+            Some([one]) => format!("{} – PointCloud View", one.name()),
+            Some([first, rest @ ..]) => format!("{} and {} more – PointCloud View", first.name(), rest.len()),
+            _ => "PointCloud View".to_string(),
         };
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -1108,8 +1683,9 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
-        if let Some(c) = &mut self.cloud {
-            c.project.save_now();
+        self.world.iter_mut().flat_map(|w| &mut w.layers).for_each(|l| l.notes.save_now());
+        if let Some(w) = self.world.as_ref().filter(|_| self.recent.contains(&self.listed)) {
+            Left::of(w).store(&self.listed);
         }
         // a picture that is still being written
         if let Some(w) = self.writing.take() {

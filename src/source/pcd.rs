@@ -157,7 +157,7 @@ pub fn open(file: PointFile, progress: &Progress) -> Result<MemorySource> {
     ensure!(h.points > 0, "This file contains no points.");
     ensure!(h.record > 0, "The header of this PCD file is damaged");
     let mut columns = Columns::new(&h)?;
-    let thin = records::thinning(h.points);
+    let thin = records::thinning(h.points, progress);
     let mut notes = Vec::new();
     let mut count = h.points;
 
@@ -241,6 +241,7 @@ pub fn open(file: PointFile, progress: &Progress) -> Result<MemorySource> {
         count: if thin == 1 { samples.len() as u64 } else { count },
         thinned: thin,
         has_rgb: !matches!(columns.rgb, Rgb::None),
+        has_lines: false,
         has_intensity: columns.intensity.is_some(),
         has_class: columns.class.is_some(),
         crs: crs_beside(&file.location),

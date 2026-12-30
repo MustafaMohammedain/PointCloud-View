@@ -21,6 +21,14 @@ pub enum LengthUnit {
 }
 
 impl LengthUnit {
+    /// How many of them are as long as a metre. Heights over degrees are taken for metres.
+    pub fn per_metre(self) -> f64 {
+        match self {
+            LengthUnit::Foot | LengthUnit::UsFoot => 3.28084,
+            _ => 1.0,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             LengthUnit::Metre => "m",
@@ -59,6 +67,12 @@ impl LengthUnit {
 }
 
 impl Crs {
+    /// Surely another system. Two names alone say little, because every program spells them its own way.
+    pub fn differs_from(&self, o: &Crs) -> bool {
+        let known = !self.is_empty() && !o.is_empty();
+        known && (self.unit != o.unit || matches!((&self.epsg, &o.epsg), (Some(a), Some(b)) if a != b))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.name.is_none() && self.epsg.is_none()
     }
@@ -291,14 +305,14 @@ impl CrsRecords {
         if wkt.name.is_some() && wkt.epsg.is_some() {
             return wkt;
         }
-        let tiff = self.from_geotiff();
+        let tiff = self.geotiff();
         if wkt.is_empty() {
             return tiff;
         }
         Crs { name: wkt.name.or(tiff.name), epsg: wkt.epsg.or(tiff.epsg), unit: wkt.unit }
     }
 
-    fn from_geotiff(&self) -> Crs {
+    fn geotiff(&self) -> Crs {
         let short = |i: usize| self.keys.get(i * 2..i * 2 + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
         let count = short(3).unwrap_or(0) as usize;
         let mut crs = Crs::default();
@@ -344,6 +358,20 @@ mod tests {
     use super::*;
 
     const UTM40: &str = r#"PROJCS["WGS 84 / UTM zone 40N",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]],PROJECTION["Transverse_Mercator"],UNIT["metre",1,AUTHORITY["EPSG","9001"]],AXIS["Easting",EAST],AXIS["Northing",NORTH],AUTHORITY["EPSG","32640"]]"#;
+
+    #[test]
+    fn different_systems_are_noticed() {
+        let crs = |name: &str, epsg: &str, unit| {
+            let some = |t: &str| (!t.is_empty()).then(|| t.to_string());
+            Crs { name: some(name), epsg: some(epsg), unit }
+        };
+        let utm = crs("WGS 84 / UTM zone 40N", "32640", LengthUnit::Metre);
+        assert!(utm.differs_from(&crs("WGS 84 / UTM zone 39N", "32639", LengthUnit::Metre)));
+        assert!(utm.differs_from(&crs("NAD_1983_HARN_Lambert", "", LengthUnit::Foot)));
+        // the same one in another spelling, or not given at all
+        assert!(!utm.differs_from(&crs("WGS_1984_UTM_Zone_40N", "", LengthUnit::Metre)));
+        assert!(!utm.differs_from(&Crs::default()) && !utm.differs_from(&utm));
+    }
 
     #[test]
     fn reads_wkt_and_plain_codes() {

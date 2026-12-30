@@ -245,7 +245,7 @@ pub fn open(file: PointFile, progress: &Progress) -> Result<MemorySource> {
     let sampled = split_lines(data).take(20_000);
     let (n, bytes) = sampled.fold((0u64, 0u64), |(n, b), l| (n + 1, b + l.len() as u64 + 1));
     let estimate = file.len / (bytes / n.max(1)).max(1);
-    let thin = thinning(estimate);
+    let thin = thinning(estimate, progress);
     progress.start("Reading points", parts.iter().map(|p| p.range.end - p.range.start).sum());
     let mut samples: Vec<Sample> = Vec::new();
     let (mut unreadable, mut total) = (0u64, 0u64);
@@ -307,6 +307,7 @@ pub fn open(file: PointFile, progress: &Progress) -> Result<MemorySource> {
         count: if thin == 1 { samples.len() as u64 } else { total },
         thinned: thin,
         has_rgb: columns.rgb.is_some(),
+        has_lines: false,
         has_intensity: columns.intensity.is_some(),
         has_class: columns.class.is_some(),
         crs: crs_beside(&file.location),

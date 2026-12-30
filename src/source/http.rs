@@ -477,6 +477,15 @@ pub(crate) mod tests {
         }
         let error = |url: String| HttpSource::open(&url).err().unwrap().to_string();
         assert!(error(format!("{base}/none.bin")).contains("no such file"));
+        // a long list comes in pieces, with its progress
+        let long: Vec<u8> = (0..1_100_000u32).map(|i| (i * 7 + i / 256) as u8).collect();
+        std::fs::write(dir.join("long.vpc"), &long).unwrap();
+        let progress = crate::source::Progress::default();
+        let list = |p| crate::source::file::PointFile::open(&crate::source::location::Location::parse(&format!("{base}/long.vpc"))).unwrap().read_all_of("List", p);
+        assert_eq!(list(&progress).unwrap(), long);
+        assert_eq!(progress.state(), ("List", Some(1.0)));
+        progress.cancel();
+        assert!(list(&progress).is_err());
         // a server without ranges is fine for small files
         let (base, _) = serve(dir.clone(), false, 0);
         assert_eq!(HttpSource::open(&format!("{base}/f.bin")).unwrap().len(), 300_000);

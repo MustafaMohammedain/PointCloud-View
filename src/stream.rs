@@ -1,20 +1,25 @@
 //! Reads octree nodes in the background and keeps the ones used last.
+//!
+//! The threads belong to all clouds together: as many as the computer has processors, less one for the window. A folder with a
+//! thousand tiles doesn't get more of them than a single cloud.
 
 use std::any::Any;
+use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 
 use crate::octree::{DecodedNode, NodeMap, NodeSet, VoxelKey};
 use crate::source::PointSource;
+use crate::system::{self, cores};
 
 /// Name of the reading threads. A crash in one of them is reported in the window and doesn't end the program.
 pub const THREAD_NAME: &str = "decode";
-/// Reads from a web server mostly wait, so many of them run at once.
-const REMOTE_THREADS: usize = 16;
+/// A thread without work ends after this time.
+const IDLE: Duration = Duration::from_secs(4);
 const TRIES: u32 = 3;
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 
@@ -29,6 +34,103 @@ impl std::fmt::Display for CardFull {
 }
 
 impl std::error::Error for CardFull {}
+
+/// A cloud with nodes to read.
+trait Reader: Send + Sync {
+    /// Nobody waits for anything from it.
+    fn is_done(&self) -> bool;
+    /// Reads its most urgent node.
+    fn step(&self);
+}
+
+/// Threads that read for all clouds. They start when there is work.
+struct Pool {
+    /// Most threads at a time.
+    limit: usize,
+    state: Mutex<PoolState>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct PoolState {
+    /// The first one in the row gets the next thread, and goes to the end of the row.
+    row: VecDeque<Arc<dyn Reader>>,
+    threads: usize,
+    /// Threads without work.
+    idle: usize,
+}
+
+fn is_same(a: &Arc<dyn Reader>, b: &Arc<dyn Reader>) -> bool {
+    std::ptr::eq(Arc::as_ptr(a).cast::<()>(), Arc::as_ptr(b).cast::<()>())
+}
+
+impl Pool {
+    fn new(limit: usize) -> Self {
+        Self { limit, state: Mutex::default(), wake: Condvar::new() }
+    }
+
+    /// For clouds on disks and in memory.
+    fn disk() -> &'static Pool {
+        static POOL: OnceLock<Pool> = OnceLock::new();
+        POOL.get_or_init(|| Pool::new(cores().saturating_sub(1).max(1)))
+    }
+
+    /// For clouds on web servers. These threads mostly wait for the answer of a server that can be on the other side of the
+    /// world, so their number has nothing to do with the processors. There are not more either: a server shouldn't get
+    /// hundreds of requests at once from one visitor.
+    fn web() -> &'static Pool {
+        static POOL: OnceLock<Pool> = OnceLock::new();
+        POOL.get_or_init(|| Pool::new(32))
+    }
+
+    /// Asks for up to `threads` of them for a cloud.
+    fn call(&'static self, reader: Arc<dyn Reader>, threads: usize) {
+        let mut s = lock(&self.state);
+        if !s.row.iter().any(|r| is_same(r, &reader)) {
+            s.row.push_back(reader);
+        }
+        let more = threads.saturating_sub(s.idle).min(self.limit.saturating_sub(s.threads));
+        for _ in 0..more {
+            // if one can't be started, the others do the work
+            if std::thread::Builder::new().name(THREAD_NAME.into()).spawn(move || self.work()).is_ok() {
+                s.threads += 1;
+            }
+        }
+        for _ in 0..threads.min(s.idle) {
+            self.wake.notify_one();
+        }
+    }
+
+    fn forget(&self, reader: &Arc<dyn Reader>) {
+        lock(&self.state).row.retain(|r| !is_same(r, reader));
+    }
+
+    fn work(&self) {
+        system::give_way();
+        let mut since = Instant::now();
+        let mut s = lock(&self.state);
+        loop {
+            let Some(r) = s.row.pop_front() else {
+                if since.elapsed() >= IDLE {
+                    s.threads -= 1;
+                    return;
+                }
+                s.idle += 1;
+                s = self.wake.wait_timeout(s, IDLE).unwrap_or_else(|e| e.into_inner()).0;
+                s.idle -= 1;
+                continue;
+            };
+            if r.is_done() {
+                continue;
+            }
+            s.row.push_back(r.clone());
+            drop(s);
+            r.step();
+            since = Instant::now();
+            s = lock(&self.state);
+        }
+    }
+}
 
 /// A node in memory. `G` is its copy on the graphics card.
 pub struct Loaded<G> {
@@ -68,7 +170,6 @@ struct Shared<G> {
     upload: Upload<G>,
     notify: Box<dyn Fn() + Send + Sync>,
     queue: Mutex<Queue>,
-    wake: Condvar,
     finished: Mutex<Vec<Finished<G>>>,
     busy: AtomicUsize,
     stop: AtomicBool,
@@ -80,6 +181,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub struct Stream<G> {
     shared: Arc<Shared<G>>,
+    /// The same, for the threads.
+    reader: Arc<dyn Reader>,
+    pool: &'static Pool,
     cache: NodeMap<Entry<G>>,
     failed: NodeMap<Failure>,
     /// Points per class of all nodes seen so far, each counted once.
@@ -94,31 +198,20 @@ pub struct Stream<G> {
 impl<G: Send + Sync + 'static> Stream<G> {
     /// `upload` copies a node to the graphics card, `notify` is called when something has been read.
     pub fn new(source: Arc<dyn PointSource>, upload: Upload<G>, notify: Box<dyn Fn() + Send + Sync>) -> Self {
-        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let threads = if source.info().location.is_url() {
-            REMOTE_THREADS
-        } else if source.in_memory() {
-            2
-        } else {
-            (cores - 1).clamp(1, 12)
-        };
+        let pool = if source.info().location.is_url() { Pool::web() } else { Pool::disk() };
         let shared = Arc::new(Shared {
             source,
             upload,
             notify,
             queue: Mutex::default(),
-            wake: Condvar::new(),
             finished: Mutex::new(Vec::new()),
             busy: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
         });
-        for _ in 0..threads {
-            let s = shared.clone();
-            // without one of the threads the others do the work
-            let _ = std::thread::Builder::new().name(THREAD_NAME.into()).spawn(move || work(&s));
-        }
         Self {
+            reader: shared.clone(),
             shared,
+            pool,
             cache: NodeMap::default(),
             failed: NodeMap::default(),
             classes: [0; 256],
@@ -190,10 +283,10 @@ impl<G: Send + Sync + 'static> Stream<G> {
         let mut q = lock(&self.shared.queue);
         jobs.retain(|k| !q.running.contains(k));
         q.jobs = jobs;
-        let any = !q.jobs.is_empty();
+        let waiting = q.jobs.len();
         drop(q);
-        if any {
-            self.shared.wake.notify_all();
+        if waiting > 0 {
+            self.pool.call(self.reader.clone(), waiting);
         }
     }
 
@@ -247,49 +340,67 @@ impl<G: Send + Sync + 'static> Stream<G> {
 
 impl<G> Drop for Stream<G> {
     fn drop(&mut self) {
-        // The threads end by themselves; one of them may still wait for a server.
+        // a thread that is still reading for it, perhaps from a slow server, keeps what it needs
         self.shared.stop.store(true, Ordering::Relaxed);
         lock(&self.shared.queue).jobs.clear();
-        self.shared.wake.notify_all();
+        self.pool.forget(&self.reader);
     }
 }
 
-fn work<G>(s: &Shared<G>) {
-    loop {
+impl<G: Send + Sync> Reader for Shared<G> {
+    fn is_done(&self) -> bool {
+        self.stop.load(Ordering::Relaxed) || lock(&self.queue).jobs.is_empty()
+    }
+
+    fn step(&self) {
         let key = {
-            let mut q = lock(&s.queue);
-            loop {
-                if s.stop.load(Ordering::Relaxed) {
-                    return;
-                }
-                if let Some(k) = q.jobs.pop() {
-                    q.running.insert(k);
-                    break k;
-                }
-                q = s.wake.wait(q).unwrap_or_else(|e| e.into_inner());
-            }
+            let mut q = lock(&self.queue);
+            let Some(k) = q.jobs.pop() else { return };
+            q.running.insert(k);
+            k
         };
-        s.busy.fetch_add(1, Ordering::Relaxed);
+        self.busy.fetch_add(1, Ordering::Relaxed);
         let read = || -> Result<Option<Loaded<G>>> {
-            let is_page = s.source.tree().get(&key).is_some_and(|e| e.is_page());
+            let is_page = self.source.tree().get(&key).is_some_and(|e| e.is_page());
             if is_page {
-                s.source.load_page(key)?;
+                self.source.load_page(key)?;
                 return Ok(None);
             }
-            let node = s.source.decode(key)?;
-            let gpu = (s.upload)(&node)?;
+            let node = self.source.decode(key)?;
+            let gpu = (self.upload)(&node)?;
             Ok(Some(Loaded { node, gpu }))
         };
         let result = catch_unwind(AssertUnwindSafe(read)).unwrap_or_else(|p| Err(anyhow!("Node {key:?} cannot be read: {}", text(&*p))));
         // first the result, then the end of the job: otherwise the node would be asked for once more in between
-        lock(&s.finished).push((key, result));
-        lock(&s.queue).running.remove(&key);
-        s.busy.fetch_sub(1, Ordering::Relaxed);
-        if s.stop.load(Ordering::Relaxed) {
-            return;
+        lock(&self.finished).push((key, result));
+        lock(&self.queue).running.remove(&key);
+        self.busy.fetch_sub(1, Ordering::Relaxed);
+        if !self.stop.load(Ordering::Relaxed) {
+            (self.notify)();
         }
-        (s.notify)();
     }
+}
+
+/// Does the same with all of them, in several threads, and keeps the order.
+pub fn in_parallel<T: Sync, R: Send>(all: &[T], threads: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::with_capacity(all.len()));
+    let work = || {
+        while let Some((i, t)) = Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|i| Some((i, all.get(i)?))) {
+            let r = f(t);
+            lock(&done).push((i, r));
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 1..threads.min(all.len()) {
+            // if one can't be started, the others do the work
+            let _ = std::thread::Builder::new().name(THREAD_NAME.into()).spawn_scoped(s, work);
+        }
+        work();
+    });
+    let mut done = done.into_inner().unwrap_or_else(|e| e.into_inner());
+    done.sort_unstable_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
 }
 
 fn text(panic: &(dyn Any + Send)) -> String {
@@ -352,6 +463,7 @@ mod tests {
             root: b,
             root_spacing: 1.0,
             has_rgb: false,
+            has_lines: false,
             has_intensity: false,
             has_class: false,
             has_returns: false,
@@ -423,6 +535,69 @@ mod tests {
         s.want([key(3)].into_iter());
         settle(&mut s);
         assert_eq!(s.classes[7], before);
+    }
+
+    /// A cloud that tells how many threads work at the same time, over all of them.
+    struct Slow {
+        left: AtomicUsize,
+        now: Arc<AtomicUsize>,
+        most: Arc<AtomicUsize>,
+        own: AtomicUsize,
+    }
+
+    impl Reader for Slow {
+        fn is_done(&self) -> bool {
+            self.left.load(Ordering::SeqCst) == 0
+        }
+
+        fn step(&self) {
+            let mut left = self.left.load(Ordering::SeqCst);
+            while let Err(n) = self.left.compare_exchange(left, left.saturating_sub(1), Ordering::SeqCst, Ordering::SeqCst) {
+                left = n;
+            }
+            if left == 0 {
+                return;
+            }
+            let n = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most.fetch_max(n, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(3));
+            self.own.fetch_add(1, Ordering::SeqCst);
+            self.now.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn many_clouds_share_the_threads() {
+        static POOL: OnceLock<Pool> = OnceLock::new();
+        // as on a computer with 24 processors
+        let pool = POOL.get_or_init(|| Pool::new(23));
+        let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let clouds: Vec<Arc<Slow>> = (0..300)
+            .map(|_| Arc::new(Slow { left: AtomicUsize::new(5), now: now.clone(), most: most.clone(), own: AtomicUsize::new(0) }))
+            .collect();
+        clouds.iter().for_each(|c| pool.call(c.clone(), 5));
+        // nobody has to wait until all others are ready
+        while clouds.iter().map(|c| c.own.load(Ordering::SeqCst)).sum::<usize>() < 450 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(clouds.iter().filter(|c| c.own.load(Ordering::SeqCst) > 0).count() > 290);
+        while clouds.iter().any(|c| c.own.load(Ordering::SeqCst) < 5) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let most = most.load(Ordering::SeqCst);
+        assert!((2..=23).contains(&most), "{most} at once");
+        assert!(lock(&pool.state).threads <= 23);
+        // clouds without work leave the row
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(lock(&pool.state).row.is_empty());
+        // and a thread that waits is used again
+        let again = Arc::new(Slow { left: AtomicUsize::new(3), now, most: Arc::default(), own: AtomicUsize::new(0) });
+        let before = lock(&pool.state).threads;
+        pool.call(again.clone(), 3);
+        while again.own.load(Ordering::SeqCst) < 3 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(lock(&pool.state).threads <= before.max(3));
     }
 
     #[test]

@@ -1,7 +1,8 @@
-//! The few things the standard library doesn't know: local time, free memory, and safe writing.
+//! The few things the standard library doesn't know: local time, free memory, all processors, and safe writing.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
 
@@ -40,9 +41,42 @@ pub fn local_time() -> [u32; 6] {
     }
 }
 
-/// Memory that programs can still use, in bytes. 4 GB if the system doesn't tell.
-pub fn free_memory() -> u64 {
-    const FALLBACK: u64 = 4 << 30;
+/// Processors that this program can use, as the system counts them.
+pub fn cores() -> usize {
+    static CORES: OnceLock<usize> = OnceLock::new();
+    *CORES.get_or_init(|| {
+        let known = std::thread::available_parallelism().map_or(4, |n| n.get());
+        // Windows puts them into groups of 64 at most, and the standard library only knows the first group
+        #[cfg(windows)]
+        let known = {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetActiveProcessorCount(group: u16) -> u32;
+            }
+            const ALL_GROUPS: u16 = 0xFFFF;
+            known.max(unsafe { GetActiveProcessorCount(ALL_GROUPS) } as usize)
+        };
+        known
+    })
+}
+
+/// Makes the calling thread give way to others, so that the window stays quick while all processors are busy.
+pub fn give_way() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThread() -> *mut std::ffi::c_void;
+            fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+        }
+        const BELOW_NORMAL: i32 = -1;
+        unsafe { SetThreadPriority(GetCurrentThread(), BELOW_NORMAL) };
+    }
+}
+
+/// Memory of the computer in bytes: all of it, and what programs can still use. 8 and 4 GB if the system doesn't tell.
+pub fn memory() -> (u64, u64) {
+    const FALLBACK: (u64, u64) = (8 << 30, 4 << 30);
     #[cfg(windows)]
     {
         #[repr(C)]
@@ -58,16 +92,15 @@ pub fn free_memory() -> u64 {
         }
         let mut m = MemoryStatusEx { length: std::mem::size_of::<MemoryStatusEx>() as u32, ..Default::default() };
         if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 {
-            return m.v[1];
+            return (m.v[0], m.v[1]);
         }
         FALLBACK
     }
     #[cfg(not(windows))]
     {
-        std::fs::read_to_string("/proc/meminfo")
-            .ok()
-            .and_then(|t| t.lines().find(|l| l.starts_with("MemAvailable"))?.split_whitespace().nth(1)?.parse::<u64>().ok())
-            .map_or(FALLBACK, |kb| kb * 1024)
+        let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+        let value = |name: &str| text.lines().find(|l| l.starts_with(name))?.split_whitespace().nth(1)?.parse::<u64>().ok();
+        value("MemTotal").zip(value("MemAvailable")).map_or(FALLBACK, |(all, free)| (all * 1024, free * 1024))
     }
 }
 
@@ -127,6 +160,9 @@ mod tests {
     fn values_are_plausible() {
         let t = super::local_time();
         assert!(t[0] >= 2024 && (1..=12).contains(&t[1]) && (1..=31).contains(&t[2]) && t[3] < 24);
-        assert!(super::free_memory() > 1 << 20);
+        let (all, free) = super::memory();
+        assert!(all >= free && free > 1 << 20);
+        assert!(super::cores() >= std::thread::available_parallelism().map_or(1, |n| n.get()));
+        super::give_way();
     }
 }

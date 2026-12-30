@@ -70,11 +70,30 @@ impl<'a> Button<'a> {
         self
     }
 
+    fn sizes(&self) -> (f32, f32) {
+        if self.height > 30.0 { (13.0, 14.0) } else { (12.3, 10.0) }
+    }
+
+    /// Width that the text and the icon need.
+    fn wanted_width(&self, ui: &Ui) -> f32 {
+        let (size, pad) = self.sizes();
+        let text = if self.text.is_empty() { 0.0 } else { ui.painter().layout_no_wrap(self.text.to_string(), medium(size), Color32::PLACEHOLDER).size().x };
+        text + self.icon.map_or(0.0, |_| 16.0 + 7.0) + 2.0 * pad
+    }
+
     pub fn show(self, ui: &mut Ui, p: &Palette) -> Response {
-        let size = if self.height > 30.0 { 13.0 } else { 12.3 };
+        self.paint(ui, p, false)
+    }
+
+    /// With the text at the left, for a sign at the right.
+    fn show_left(self, ui: &mut Ui, p: &Palette) -> Response {
+        self.paint(ui, p, true)
+    }
+
+    fn paint(self, ui: &mut Ui, p: &Palette, left: bool) -> Response {
+        let (size, pad) = self.sizes();
         let text = ui.painter().layout_no_wrap(self.text.to_string(), medium(size), Color32::PLACEHOLDER);
         let icon = self.icon.map_or(0.0, |_| 16.0 + 7.0);
-        let pad = if self.height > 30.0 { 14.0 } else { 10.0 };
         let width = self.width.unwrap_or(text.size().x + icon + 2.0 * pad);
         let (rect, response) = ui.allocate_exact_size(vec2(width, self.height), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), self.text));
@@ -82,7 +101,7 @@ impl<'a> Button<'a> {
             let (fill, colour) = button_colours(p, self.kind, &response, ui.is_enabled());
             let radius = if self.height > 30.0 { 10.0 } else { 9.0 };
             ui.painter().rect_filled(rect, radius, fill);
-            let x = rect.center().x - (text.size().x + icon) * 0.5;
+            let x = if left { rect.left() + pad } else { rect.center().x - (text.size().x + icon) * 0.5 };
             if let Some(i) = self.icon {
                 icons::paint(ui.painter(), i, pos2(x + 8.0, rect.center().y), 16.0, colour);
             }
@@ -151,6 +170,136 @@ pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, p: &Palette, value: &mut T, ch
         }
     }
     changed
+}
+
+/// One of many choices, in as many lines as they need.
+pub fn chips<T: PartialEq + Copy>(ui: &mut Ui, p: &Palette, value: &mut T, choices: &[(T, &str)]) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+        for (choice, name) in choices {
+            let on = *value == *choice;
+            let text = ui.painter().layout_no_wrap(name.to_string(), medium(12.0), Color32::PLACEHOLDER);
+            let (rect, r) = ui.allocate_exact_size(vec2(text.size().x + 20.0, 27.0), Sense::click());
+            r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, *name));
+            let (fill, colour) = if on { (p.accent, p.on_accent) } else { (if r.hovered() { p.raised_2 } else { p.raised }, p.text_2) };
+            ui.painter().rect_filled(rect, 9.0, fill);
+            ui.painter().galley(rect.center() - text.size() * 0.5, text, colour);
+            focus_ring(ui, p, &r, 9.0);
+            if r.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
+                *value = *choice;
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+/// A button that opens a list. Returns the entry that was chosen.
+pub fn menu(ui: &mut Ui, p: &Palette, button: Button, tip: &str, entries: &[(Icon, &str, &str)]) -> Option<usize> {
+    let id = ui.id().with(("menu", button.text));
+    let (kind, height) = (button.kind, button.height);
+    let wide = Button { width: Some(button.wanted_width(ui) + 16.0), ..button };
+    let open = ui.memory(|m| m.is_popup_open(id));
+    let r = wide.show_left(ui, p);
+    let colour = button_colours(p, kind, &r, ui.is_enabled()).1;
+    icons::paint(ui.painter(), Icon::Down, pos2(r.rect.right() - if height > 30.0 { 17.0 } else { 14.0 }, r.rect.center().y + 0.5), 13.0, colour);
+    let r = if open { r } else { r.on_hover_text(tip) };
+    if r.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(id));
+    }
+    let mut chosen = None;
+    egui::popup_below_widget(ui, id, &r, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+        ui.set_min_width(248.0);
+        ui.spacing_mut().item_spacing.y = 1.0;
+        for (i, (icon, name, small)) in entries.iter().enumerate() {
+            if menu_entry(ui, p, *icon, name, small) {
+                chosen = Some(i);
+            }
+        }
+    });
+    chosen
+}
+
+/// One line of a menu, with something in small print at its right.
+pub fn menu_entry(ui: &mut Ui, p: &Palette, icon: Icon, name: &str, small: &str) -> bool {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    if r.hovered() || r.has_focus() {
+        ui.painter().rect_filled(rect, 8.0, p.hover);
+    }
+    icons::paint(ui.painter(), icon, pos2(rect.left() + 17.0, rect.center().y), 16.0, p.muted);
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), regular(12.8), p.text);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 44.0);
+    let text = ui.fonts(|f| f.layout_job(job));
+    ui.painter().galley(pos2(rect.left() + 34.0, rect.center().y - text.size().y * 0.5), text, p.text);
+    ui.painter().text(pos2(rect.right() - 9.0, rect.center().y), Align2::RIGHT_CENTER, small, regular(11.4), p.faint);
+    r.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// A heading that folds away what belongs to it.
+pub fn fold(ui: &mut Ui, p: &Palette, title: &str, open: &mut bool) {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, *open, title));
+    if r.hovered() {
+        ui.painter().rect_filled(rect, 0.0, p.hover);
+    }
+    ui.painter().text(pos2(rect.left() + 18.0, rect.center().y + 1.0), Align2::LEFT_CENTER, title, medium(14.0), p.text);
+    icons::paint(ui.painter(), if *open { Icon::Down } else { Icon::Right }, pos2(rect.right() - 24.0, rect.center().y + 1.0), 16.0, p.muted);
+    focus_ring(ui, p, &r, 4.0);
+    if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        *open = !*open;
+    }
+}
+
+/// A choice with an icon above its name.
+pub fn tile(ui: &mut Ui, p: &Palette, size: Vec2, icon: Icon, name: &str, on: bool) -> Response {
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, name));
+    let (fill, colour) = if on { (p.accent, p.on_accent) } else { (if r.hovered() { p.raised_2 } else { p.raised }, p.text_2) };
+    ui.painter().rect_filled(rect, 9.0, fill);
+    icons::paint(ui.painter(), icon, rect.center() - vec2(0.0, 8.0), 17.0, colour);
+    ui.painter().text(rect.center() + vec2(0.0, 13.0), Align2::CENTER_CENTER, name, medium(11.0), colour);
+    focus_ring(ui, p, &r, 9.0);
+    r.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A picture of a colour ramp with its name, to choose it.
+pub fn ramp_tile(ui: &mut Ui, p: &Palette, size: Vec2, colour: impl Fn(f32) -> Color32, name: &str, on: bool) -> Response {
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, name));
+    if !ui.is_rect_visible(rect) {
+        return r;
+    }
+    let bar = Rect::from_min_max(rect.min + vec2(3.0, 3.0), pos2(rect.right() - 3.0, rect.bottom() - 17.0));
+    ramp_bar(ui.painter(), bar, colour);
+    round_corners(ui.painter(), bar, 5.0, p.card, Stroke::NONE);
+    if on {
+        ui.painter().rect_stroke(bar.expand(2.5), 7.0, stroke(1.8, p.accent), StrokeKind::Inside);
+    } else if r.hovered() {
+        ui.painter().rect_stroke(bar.expand(2.5), 7.0, stroke(1.2, p.control), StrokeKind::Inside);
+    }
+    let (font, colour) = if on { (medium(11.0), p.text) } else { (regular(11.0), p.muted) };
+    ui.painter().text(pos2(rect.center().x, rect.bottom() - 7.5), Align2::CENTER_CENTER, name, font, colour);
+    r.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// The colours of a ramp from left to right, in one smooth strip.
+pub fn ramp_bar(painter: &egui::Painter, rect: Rect, colour: impl Fn(f32) -> Color32) {
+    const PARTS: u32 = 64;
+    let mut mesh = egui::Mesh::default();
+    for i in 0..=PARTS {
+        let t = i as f32 / PARTS as f32;
+        let x = rect.left() + rect.width() * t;
+        mesh.colored_vertex(pos2(x, rect.top()), colour(t));
+        mesh.colored_vertex(pos2(x, rect.bottom()), colour(t));
+        if i > 0 {
+            let k = i * 2;
+            mesh.add_triangle(k - 2, k - 1, k);
+            mesh.add_triangle(k - 1, k, k + 1);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
 }
 
 pub fn switch(ui: &mut Ui, p: &Palette, on: &mut bool, name: &str) -> Response {
@@ -241,15 +390,6 @@ pub fn note(ui: &mut Ui, p: &Palette, text: &str, warning: bool) {
         let colour = if warning { p.warning.1 } else { p.faint };
         ui.add(egui::Label::new(egui::RichText::new(text).font(regular(11.8)).color(colour)).wrap());
     });
-}
-
-/// Small coloured label.
-pub fn tag(ui: &mut Ui, text: &str, colours: (Color32, Color32)) -> Response {
-    let t = ui.painter().layout_no_wrap(text.to_string(), medium(10.8), colours.1);
-    let (rect, response) = ui.allocate_exact_size(vec2(t.size().x + 14.0, 18.0), Sense::hover());
-    ui.painter().rect_filled(rect, 9.0, colours.0);
-    ui.painter().galley(rect.center() - t.size() * 0.5, t, colours.1);
-    response
 }
 
 pub fn key_cap(ui: &mut Ui, p: &Palette, key: &str) {
@@ -487,7 +627,10 @@ pub fn text_field(ui: &mut Ui, p: &Palette, text: &mut String, hint: &str, width
 pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, salt: impl Hash, value: &mut T, all: &[(T, &str)], width: f32) -> bool {
     let now = all.iter().find(|(v, _)| v == value).map_or("", |(_, n)| *n);
     let mut changed = false;
-    egui::ComboBox::from_id_salt(salt).selected_text(now).width(width).show_ui(ui, |ui| {
+    let chevron = |ui: &Ui, rect: Rect, v: &egui::style::WidgetVisuals, _: bool, _: egui::AboveOrBelow| {
+        icons::paint(ui.painter(), Icon::Down, rect.center() + vec2(0.0, 1.0), 14.0, v.fg_stroke.color);
+    };
+    egui::ComboBox::from_id_salt(salt).selected_text(now).width(width).icon(chevron).show_ui(ui, |ui| {
         for (v, n) in all {
             changed |= ui.selectable_value(value, *v, *n).changed();
         }

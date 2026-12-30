@@ -2,12 +2,14 @@
 
 pub mod ascii;
 pub mod copc;
+pub mod cost;
 pub mod crs;
 pub mod e57;
 pub mod file;
 pub mod http;
 pub mod las;
 pub mod location;
+pub mod many;
 pub mod memory;
 pub mod pcd;
 pub mod plain_las;
@@ -17,11 +19,11 @@ mod records;
 #[cfg(test)]
 pub mod synthetic;
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLockReadGuard};
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{bail, ensure, Result};
 use glam::DVec3;
 
 use crate::octree::{Aabb, DecodedNode, HierarchyEntry, NodeMap, VoxelKey};
@@ -47,6 +49,8 @@ pub struct CloudInfo {
     /// Distance between points in the root node; it halves with every level.
     pub root_spacing: f64,
     pub has_rgb: bool,
+    /// The number of the flight line and the scan angle take the place of the colours in its points.
+    pub has_lines: bool,
     pub has_intensity: bool,
     pub has_class: bool,
     pub has_returns: bool,
@@ -114,6 +118,9 @@ pub trait PointSource: Send + Sync {
     }
 }
 
+/// For files with room for colours that nobody has filled in. All points would be black.
+pub const NO_COLOURS: &str = "The colours in this file are empty, so it is shown without them.";
+
 /// Progress of a load that takes a while, and the way to stop it.
 #[derive(Default)]
 pub struct Progress {
@@ -121,6 +128,8 @@ pub struct Progress {
     total: AtomicU64,
     cancelled: AtomicBool,
     stage: Mutex<&'static str>,
+    /// Only one of so many points is wanted, because there are many clouds to share the memory. 0 stands for 1.
+    thin: AtomicU32,
 }
 
 impl Progress {
@@ -143,6 +152,14 @@ impl Progress {
         Ok(())
     }
 
+    pub fn thin_out(&self, one_of: u32) {
+        self.thin.store(one_of, Ordering::Relaxed);
+    }
+
+    pub fn thinning(&self) -> u32 {
+        self.thin.load(Ordering::Relaxed).max(1)
+    }
+
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
@@ -156,8 +173,8 @@ impl Progress {
 }
 
 /// Name endings of the files this program opens, for file dialogs and messages.
-pub const EXTENSIONS: [&str; 13] =
-    ["las", "laz", "e57", "ply", "pcd", "pts", "ptx", "xyz", "txt", "csv", "asc", "xyzrgb", "json"];
+pub const EXTENSIONS: [&str; 14] =
+    ["las", "laz", "e57", "ply", "pcd", "pts", "ptx", "xyz", "txt", "csv", "asc", "xyzrgb", "json", "vpc"];
 
 /// Opens a point cloud: a file, a Potree 2.0 folder, or the web address of one of them.
 pub fn open(location: &Location, progress: &Progress) -> Result<Arc<dyn PointSource>> {
@@ -168,7 +185,10 @@ pub fn open(location: &Location, progress: &Progress) -> Result<Arc<dyn PointSou
         }
         if path.is_dir() {
             // a folder that merely contains one point cloud is an easy guess
-            return open(&Location::File(only_cloud_in(path)?), progress);
+            return match many::expand(location, progress)?.as_slice() {
+                [one] => open(&one.location, progress),
+                _ => bail!("This folder has several point clouds. Open one of them."),
+            };
         }
     } else if let Some(meta) = potree::metadata_address(location) {
         return Ok(Arc::new(potree::PotreeSource::open(&meta)?));
@@ -208,26 +228,6 @@ pub fn open(location: &Location, progress: &Progress) -> Result<Arc<dyn PointSou
 #[cfg(test)]
 pub fn open_path(path: &Path, progress: &Progress) -> Result<Arc<dyn PointSource>> {
     open(&Location::File(path.to_path_buf()), progress)
-}
-
-fn only_cloud_in(folder: &Path) -> Result<PathBuf> {
-    let is_cloud = |p: &PathBuf| {
-        let ending = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        // text files and JSON files are often something else
-        let known = EXTENSIONS.contains(&ending.as_str()) && !matches!(ending.as_str(), "txt" | "csv" | "json");
-        known && p.is_file() || p.is_dir() && potree::find_metadata(p).ok().flatten().is_some()
-    };
-    let mut inside: Vec<PathBuf> = std::fs::read_dir(folder)
-        .with_context(|| format!("Cannot open the folder {}", folder.display()))?
-        .flatten()
-        .map(|e| e.path())
-        .filter(is_cloud)
-        .collect();
-    match (inside.pop(), inside.is_empty()) {
-        (Some(only), true) => Ok(only),
-        (Some(_), false) => bail!("This folder has several point clouds. Open one of them."),
-        (None, _) => bail!("This folder has no Potree 2.0 cloud (metadata.json, hierarchy.bin and octree.bin)."),
-    }
 }
 
 pub fn is_las_name(p: &Path) -> bool {

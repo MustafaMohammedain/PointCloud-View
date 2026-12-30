@@ -8,6 +8,8 @@ use anyhow::{bail, Context, Result};
 
 use super::http::HttpSource;
 use super::location::Location;
+use super::Progress;
+use crate::stream::in_parallel;
 
 /// Anything that can hand out a range of bytes: a file on a drive, or a file on a web server.
 pub trait ByteSource: Send + Sync {
@@ -105,6 +107,24 @@ impl PointFile {
 
     pub fn read_all(&self) -> Result<Vec<u8>> {
         self.read(0, self.len)
+    }
+
+    /// The same for a file that can be large and far away: in many pieces at once, and with its progress.
+    pub fn read_all_of(&self, what: &'static str, progress: &Progress) -> Result<Vec<u8>> {
+        const PIECE: u64 = 256 * 1024;
+        const AT_ONCE: usize = 16;
+        if !self.location.is_url() || self.len <= PIECE {
+            return self.read_all();
+        }
+        progress.start(what, self.len);
+        let starts: Vec<u64> = (0..self.len.div_ceil(PIECE)).map(|i| i * PIECE).collect();
+        let pieces = in_parallel(&starts, AT_ONCE, |at| {
+            progress.check()?;
+            let piece = self.read(*at, PIECE.min(self.len - at))?;
+            progress.add(piece.len() as u64)?;
+            Ok(piece)
+        });
+        Ok(pieces.into_iter().collect::<Result<Vec<_>>>()?.concat())
     }
 
     pub fn downloaded(&self) -> u64 {

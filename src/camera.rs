@@ -73,6 +73,8 @@ pub struct View {
     /// Nearest and farthest depth. A perspective view has no farthest one.
     pub near: f64,
     pub far: f64,
+    /// Everything nearer than this depth is left out, to look through what is in front.
+    pub front: f64,
 }
 
 impl Default for Camera {
@@ -118,7 +120,7 @@ impl Camera {
         Self { bounds, parallel, ..Default::default() }
     }
 
-    #[cfg(test)]
+    /// The box around everything that can be seen.
     pub fn set_bounds(&mut self, bounds: Aabb) {
         self.bounds = bounds;
     }
@@ -171,6 +173,12 @@ impl Camera {
         let pose = self.fitting(self.pose.yaw, self.pose.pitch, room);
         self.go(pose, animate);
         self.fitted = true;
+    }
+
+    /// Shows a part of the scene from the present direction.
+    pub fn fit_box(&mut self, b: Aabb, room: DVec2, animate: bool) {
+        let part = Self { bounds: b, ..self.clone() };
+        self.go(part.fitting(self.pose.yaw, self.pose.pitch, room), animate);
     }
 
     /// Turns to a standard view: of the whole cloud if that is what is shown, otherwise of the place looked at.
@@ -266,6 +274,14 @@ impl Camera {
         self.pose.target += (up * drag.y - right * drag.x) * metres;
     }
 
+    /// Walks to the right, ahead on the map, and up. A step of 1 is as long as the distance to the target.
+    pub fn walk(&mut self, step: DVec3) {
+        self.take_over();
+        let right = self.pose.axes().0;
+        let ahead = DVec3::new(-self.pose.yaw.cos(), -self.pose.yaw.sin(), 0.0);
+        self.pose.target += (right * step.x + ahead * step.y + DVec3::Z * step.z) * self.pose.distance;
+    }
+
     /// Makes everything `factor` times larger and keeps `pivot` where it is in the picture.
     pub fn zoom(&mut self, factor: f64, pivot: DVec3) {
         self.take_over();
@@ -302,6 +318,7 @@ impl Camera {
                 scale: size.y / (2.0 * self.pose.distance * tan),
                 near: 0.0,
                 far: 2.0 * reach,
+                front: 0.0,
             }
         } else {
             View {
@@ -315,6 +332,7 @@ impl Camera {
                 scale: size.y / (2.0 * tan),
                 near: (self.pose.distance * 0.01).clamp(0.001, 1.0),
                 far: f64::INFINITY,
+                front: 0.0,
             }
         }
     }
@@ -342,6 +360,11 @@ impl View {
             Mat4::perspective_infinite_reverse_rh((2.0 * h.atan()) as f32, (w / h) as f32, self.near as f32)
         };
         projection * view
+    }
+
+    /// The depth from which on points are visible.
+    pub fn nearest(&self) -> f64 {
+        self.near.max(self.front)
     }
 
     pub fn depth(&self, p: DVec3) -> f64 {
@@ -401,7 +424,7 @@ impl View {
             let n = n.normalize();
             n.extend(-n.dot(at))
         };
-        let near = plane(self.forward, self.eye + self.forward * self.near);
+        let near = plane(self.forward, self.eye + self.forward * self.nearest());
         if self.parallel {
             [
                 plane(self.right, self.eye - self.right * half.x),
@@ -421,7 +444,7 @@ impl View {
         }
     }
 
-    /// Nearest depth of a box, at least the near plane.
+    /// Nearest depth of the visible part of a box, at least the near plane.
     pub fn nearest_depth(&self, b: &Aabb) -> f64 {
         let f = self.forward;
         let corner = DVec3::new(
@@ -429,7 +452,7 @@ impl View {
             if f.y >= 0.0 { b.min.y } else { b.max.y },
             if f.z >= 0.0 { b.min.z } else { b.max.z },
         );
-        self.depth(corner).max(self.near)
+        self.depth(corner).max(self.nearest())
     }
 
     pub fn origin_f32(&self, p: DVec3) -> Vec3 {

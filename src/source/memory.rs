@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use super::copc::attrs_of;
 use super::crs::Crs;
 use super::location::Location;
-use super::{CloudInfo, PointDetails, PointSource, Progress, Tree};
+use super::{CloudInfo, PointDetails, PointSource, Progress, Tree, NO_COLOURS};
 use crate::octree::{morton, Aabb, DecodedNode, HierarchyEntry, NodeMap, VoxelKey};
 use crate::packed::{Attrs, PackedPoint, QUANT_BITS};
 use crate::system;
@@ -25,7 +25,7 @@ const MAX_LEVEL: u32 = QUANT_BITS - GRID_BITS;
 
 /// How many points fit into the free memory, if building the octree takes `bytes` for each.
 pub fn affordable_points(bytes: u64) -> u64 {
-    (system::free_memory() / 10 * 6 / bytes).max(MIN_POINTS)
+    (system::memory().1 / 10 * 6 / bytes).max(MIN_POINTS)
 }
 
 /// A point with integer coordinates, see `Coords`.
@@ -80,6 +80,7 @@ pub struct Origin {
     /// Only one of this many was read.
     pub thinned: u32,
     pub has_rgb: bool,
+    pub has_lines: bool,
     pub has_intensity: bool,
     pub has_class: bool,
     pub crs: Crs,
@@ -96,10 +97,14 @@ pub struct MemorySource {
 }
 
 impl MemorySource {
-    pub fn build(mut recs: Vec<Rec>, coords: Coords, limits: Limits, from: Origin, progress: &Progress) -> Result<Self> {
+    pub fn build(mut recs: Vec<Rec>, coords: Coords, limits: Limits, mut from: Origin, progress: &Progress) -> Result<Self> {
         ensure!(!recs.is_empty(), "This file contains no points.");
         ensure!(recs.len() < u32::MAX as usize, "This file has too many points for one octree in memory");
         progress.start("Building the octree", 0);
+        if from.has_rgb && recs.iter().all(|r| r.attrs.rgb == [0; 3]) {
+            from.has_rgb = false;
+            from.notes.push(NO_COLOURS.into());
+        }
         let returns = recs.iter().any(|r| r.attrs.returns > 0);
         let grid = Grid::new(&coords, &limits);
         let built = build(&mut recs, &grid, from.has_rgb, progress)?;
@@ -121,6 +126,7 @@ impl MemorySource {
             root: Aabb::cube(grid.origin, grid.size),
             root_spacing: grid.size / (1u32 << GRID_BITS) as f64,
             has_rgb: from.has_rgb,
+            has_lines: from.has_lines,
             has_intensity: from.has_intensity,
             has_class: from.has_class,
             has_returns: returns,
@@ -229,7 +235,7 @@ impl PointSource for MemorySource {
         let a = attrs_of(point);
         Ok(PointDetails {
             pos: node.world(point),
-            intensity: self.info.has_intensity.then(|| a.intensity as f64 * self.intensity.0 + self.intensity.1),
+            intensity: self.info.has_intensity.then_some(a.intensity as f64 * self.intensity.0 + self.intensity.1),
             class: self.info.has_class.then_some(a.class),
             return_number: self.info.has_returns.then_some(a.return_number),
             returns: self.info.has_returns.then_some(a.returns),
@@ -431,6 +437,7 @@ mod tests {
             count,
             thinned: 1,
             has_rgb: false,
+            has_lines: false,
             has_intensity: true,
             has_class: false,
             crs: Crs::default(),

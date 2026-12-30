@@ -115,7 +115,7 @@ impl Records {
             } else if uid == LazVlr::USER_ID && id == LazVlr::RECORD_ID && len <= SANE {
                 let d = file.read(data_at, len)?;
                 out.laz = Some(LazVlr::from_buffer(&d).context("The LAZ settings in the file cannot be read")?);
-            } else if uid == "copc" && id == 1 && len >= 160 && len <= SANE {
+            } else if uid == "copc" && id == 1 && (160..=SANE).contains(&len) {
                 out.copc_info = Some(file.read(data_at, len)?);
             }
             Ok(())
@@ -204,15 +204,28 @@ impl Layout {
         let intensity = rec.u16(12);
         let rgb = match self.rgb16(rec) {
             Some(c) => c.map(|v| to_byte(v, wide)),
-            None => [(intensity >> 8) as u8; 3],
+            // the room for colours serves for the flight line and the scan angle, see `Mode::FlightLine`
+            None => {
+                let (angle, source_id) = self.flight(rec);
+                [(source_id ^ source_id >> 8) as u8, angle_code(angle), 0]
+            }
         };
         Attrs { rgb, class, intensity, return_number, returns }
     }
 
+    /// Scan angle in degrees and the number of the flight line.
+    #[inline]
+    fn flight(&self, rec: &[u8]) -> (f64, u16) {
+        if self.extended {
+            (rec.u16(18) as i16 as f64 * 0.006, rec.u16(20))
+        } else {
+            (rec[16] as i8 as f64, rec.u16(18))
+        }
+    }
+
     pub fn details(&self, rec: &[u8], pos: DVec3) -> PointDetails {
         let a = self.attrs(rec, false);
-        let (angle, source_at) =
-            if self.extended { (rec.u16(18) as i16 as f64 * 0.006, 20) } else { (rec[16] as i8 as f64, 18) };
+        let (angle, source_id) = self.flight(rec);
         PointDetails {
             pos,
             intensity: Some(a.intensity as f64),
@@ -221,11 +234,22 @@ impl Layout {
             returns: Some(a.returns),
             rgb: self.rgb16(rec),
             gps_time: self.gps.map(|o| rec.f64(o)),
-            source_id: Some(rec.u16(source_at)),
+            source_id: Some(source_id),
             scan_angle: Some(angle),
             user_data: Some(rec[17]),
         }
     }
+}
+
+/// Degrees from -90 to 90 as a byte.
+#[inline]
+pub fn angle_code(degrees: f64) -> u8 {
+    ((degrees + 90.0) * (255.0 / 180.0) + 0.5) as u8
+}
+
+#[inline]
+pub fn angle_of(code: f64) -> f64 {
+    code * (180.0 / 255.0) - 90.0
 }
 
 #[inline]
@@ -238,8 +262,9 @@ pub fn to_byte(v: u16, wide: bool) -> u8 {
 }
 
 /// The fields the viewer shows. Skipping the others (GPS time, extra bytes) saves a good part of the decoding.
-pub fn viewer_fields() -> DecompressionSelection {
-    DecompressionSelection::base().decompress_z().decompress_classification().decompress_intensity().decompress_rgb()
+pub fn viewer_fields(layout: &Layout) -> DecompressionSelection {
+    let fields = DecompressionSelection::base().decompress_z().decompress_classification().decompress_intensity();
+    if layout.rgb.is_some() { fields.decompress_rgb() } else { fields.decompress_scan_angle().decompress_point_source_id() }
 }
 
 /// Decompresses one LAZ chunk and hands out its point records one by one.

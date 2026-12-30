@@ -1,5 +1,6 @@
-//! Findings: marked places in the cloud with a category, a severity and notes. They are stored next to the cloud in
-//! `<name>.inspection.json`, the format that Point Cloud Viewer uses too.
+//! Notes: marked places in a cloud with a title and a text. They are stored next to the cloud in `<name>.inspection.json`,
+//! the format that Point Cloud Viewer uses too. There they are called findings and have a category and a severity. This
+//! program leaves those as they are.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -19,21 +20,6 @@ const FORMAT: &str = "point-cloud-viewer-inspection";
 /// Changes are saved when nothing more has been typed for this long.
 const SAVE_AFTER: Duration = Duration::from_millis(700);
 const TRY_AGAIN: Duration = Duration::from_secs(5);
-
-pub const CATEGORIES: [&str; 10] = [
-    "Twisting",
-    "Buckling",
-    "Wrinkling",
-    "Vertical displacement",
-    "Exposed section",
-    "Unsupported section",
-    "Route disturbance",
-    "Crossing-related risk",
-    "Leakage / loss of containment",
-    "Other",
-];
-
-pub const SEVERITIES: [&str; 4] = ["Low", "Medium", "High", "Critical"];
 
 /// Local time as YYYY-MM-DDTHH:MM:SS.
 pub fn now() -> String {
@@ -68,28 +54,16 @@ fn angle() -> f64 {
     45.0
 }
 
-fn other_category() -> String {
-    "Other".into()
-}
-
-fn medium() -> String {
-    "Medium".into()
-}
-
 fn point_kind() -> String {
     "point".into()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Finding {
+pub struct Note {
     pub id: String,
     /// "point" or "box"
     #[serde(default = "point_kind")]
     pub kind: String,
-    #[serde(default = "other_category")]
-    pub category: String,
-    #[serde(default = "medium")]
-    pub severity: String,
     #[serde(default)]
     pub title: String,
     #[serde(default)]
@@ -113,38 +87,23 @@ pub struct Finding {
     pub other: Map<String, Value>,
 }
 
-impl Finding {
-    fn new(id: String, kind: &str, category: &str, position: DVec3) -> Self {
+impl Note {
+    pub fn new(id: String, place: DVec3) -> Self {
         let time = now();
+        // Point Cloud Viewer looks for these
+        let other = [("category", "Other"), ("severity", "Medium")].map(|(k, v)| (k.to_string(), Value::from(v)));
         Self {
             id,
-            kind: kind.into(),
-            category: category.into(),
-            severity: medium(),
+            kind: point_kind(),
             title: String::new(),
             description: String::new(),
-            position: position.to_array(),
+            position: place.to_array(),
             size: None,
             bearing: 0.0,
             view: None,
             created: time.clone(),
             updated: time,
-            other: Map::new(),
-        }
-    }
-
-    pub fn point(id: String, at: DVec3) -> Self {
-        Self::new(id, "point", "Other", at)
-    }
-
-    /// A box along the line between two points.
-    pub fn along(id: String, a: DVec3, b: DVec3) -> Self {
-        let d = b - a;
-        let length = d.truncate().length().max(2.0);
-        Self {
-            size: Some([length, (length * 0.35).clamp(2.0, 20.0), (d.z.abs() + 2.0).max(2.5)]),
-            bearing: if d.truncate().length() > 0.0 { d.x.atan2(d.y).to_degrees().rem_euclid(360.0) } else { 0.0 },
-            ..Self::new(id, "box", "Exposed section", (a + b) * 0.5)
+            other: other.into_iter().collect(),
         }
     }
 
@@ -185,32 +144,32 @@ impl Finding {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Rest {
     top: Map<String, Value>,
-    /// Entries of the list that are no findings this program understands.
+    /// Entries of the list that this program doesn't understand.
     entries: Vec<Value>,
 }
 
 struct Content {
-    findings: Vec<Finding>,
+    list: Vec<Note>,
     rest: Rest,
 }
 
 fn parse(text: &str) -> Result<Content> {
     let value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).context("it is not valid JSON")?;
-    let Value::Object(mut top) = value else { anyhow::bail!("it holds no findings") };
+    let Value::Object(mut top) = value else { anyhow::bail!("it holds no notes") };
     let list = match top.remove("findings") {
         Some(Value::Array(l)) => l,
         None | Some(Value::Null) => Vec::new(),
-        Some(_) => anyhow::bail!("its findings are not a list"),
+        Some(_) => anyhow::bail!("its notes are not a list"),
     };
-    let mut out = Content { findings: Vec::new(), rest: Rest { top, entries: Vec::new() } };
+    let mut out = Content { list: Vec::new(), rest: Rest { top, entries: Vec::new() } };
     for entry in list {
         // an empty value is as good as a missing one
         let mut cleaned = entry.clone();
         if let Value::Object(m) = &mut cleaned {
             m.retain(|_, v| !v.is_null());
         }
-        match serde_json::from_value::<Finding>(cleaned) {
-            Ok(f) if f.is_usable() => out.findings.push(f),
+        match serde_json::from_value::<Note>(cleaned) {
+            Ok(f) if f.is_usable() => out.list.push(f),
             _ => out.rest.entries.push(entry),
         }
     }
@@ -225,9 +184,9 @@ fn stamp(path: &Path) -> Stamp {
     Some((m.modified().ok()?, m.len()))
 }
 
-/// The findings of one cloud and the file they are stored in.
-pub struct Project {
-    pub findings: Vec<Finding>,
+/// The notes of one cloud and the file they are stored in.
+pub struct Notes {
+    pub list: Vec<Note>,
     pub path: PathBuf,
     cloud: String,
     rest: Rest,
@@ -237,13 +196,13 @@ pub struct Project {
     removed: HashSet<String>,
     changed: Option<Instant>,
     /// Something the user should know about the file.
-    pub note: Option<String>,
+    pub message: Option<String>,
     /// The last attempt to save failed.
     pub error: Option<String>,
 }
 
-impl Project {
-    /// Loads the findings of a cloud, or starts with none.
+impl Notes {
+    /// Loads the notes of a cloud, or starts with none.
     pub fn open(cloud: &Location, display_name: &str) -> Self {
         Self::open_in(cloud, display_name, &system::documents().join("PointCloud View"))
     }
@@ -251,14 +210,14 @@ impl Project {
     fn open_in(cloud: &Location, display_name: &str, documents: &Path) -> Self {
         let beside = beside(cloud, display_name);
         let own = own_place(cloud, display_name, documents);
-        // findings that could not be saved next to the cloud were kept in the documents; the newer file counts
+        // notes that could not be saved next to the cloud were kept in the documents; the newer file counts
         let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
         let path = match beside {
             Some(p) if !own.exists() || time(&p) >= time(&own) => p,
             _ => own,
         };
-        let mut project = Self {
-            findings: Vec::new(),
+        let mut notes = Self {
+            list: Vec::new(),
             seen: stamp(&path),
             path,
             cloud: cloud.name(),
@@ -266,33 +225,33 @@ impl Project {
             unreadable: false,
             removed: HashSet::new(),
             changed: None,
-            note: None,
+            message: None,
             error: None,
         };
-        if project.seen.is_none() {
-            return project;
+        if notes.seen.is_none() {
+            return notes;
         }
-        let read = std::fs::read_to_string(&project.path).context("it cannot be opened").and_then(|t| parse(&t));
-        let name = project.file_name();
+        let read = std::fs::read_to_string(&notes.path).context("it cannot be opened").and_then(|t| parse(&t));
+        let name = notes.file_name();
         match read {
             Ok(content) => {
                 if !content.rest.entries.is_empty() {
-                    project.note = Some(format!(
+                    notes.message = Some(format!(
                         "{} of the entries in {name} cannot be read. They stay in the file as they are.",
                         content.rest.entries.len()
                     ));
                 }
-                project.findings = content.findings;
-                project.rest = content.rest;
+                notes.list = content.list;
+                notes.rest = content.rest;
             }
             Err(e) => {
-                project.unreadable = true;
-                project.note = Some(format!(
-                    "{name} cannot be read ({e:#}). It is not touched. If you add findings here, it is kept under another name first."
+                notes.unreadable = true;
+                notes.message = Some(format!(
+                    "{name} cannot be read ({e:#}). It is not touched. If you add notes here, it is kept under another name first."
                 ));
             }
         }
-        project
+        notes
     }
 
     pub fn file_name(&self) -> String {
@@ -300,31 +259,31 @@ impl Project {
     }
 
     pub fn next_id(&self) -> String {
-        let used = self.findings.iter().map(|f| &f.id).chain(&self.removed);
+        let used = self.list.iter().map(|f| &f.id).chain(&self.removed);
         let last = used.filter_map(|id| id.strip_prefix("F-")?.parse::<u32>().ok()).max().unwrap_or(0);
         format!("F-{:03}", last + 1)
     }
 
-    pub fn get(&self, id: &str) -> Option<&Finding> {
-        self.findings.iter().find(|f| f.id == id)
+    pub fn get(&self, id: &str) -> Option<&Note> {
+        self.list.iter().find(|f| f.id == id)
     }
 
-    pub fn add(&mut self, f: Finding) {
+    pub fn add(&mut self, f: Note) {
         self.removed.remove(&f.id);
-        self.findings.push(f);
+        self.list.push(f);
         self.touch();
     }
 
-    /// Puts a removed finding back where it was.
-    pub fn restore(&mut self, at: usize, f: Finding) {
+    /// Puts a removed note back where it was.
+    pub fn restore(&mut self, at: usize, f: Note) {
         self.removed.remove(&f.id);
-        self.findings.insert(at.min(self.findings.len()), f);
+        self.list.insert(at.min(self.list.len()), f);
         self.touch();
     }
 
-    pub fn remove(&mut self, id: &str) -> Option<(usize, Finding)> {
-        let at = self.findings.iter().position(|f| f.id == id)?;
-        let f = self.findings.remove(at);
+    pub fn remove(&mut self, id: &str) -> Option<(usize, Note)> {
+        let at = self.list.iter().position(|f| f.id == id)?;
+        let f = self.list.remove(at);
         self.removed.insert(f.id.clone());
         self.touch();
         Some((at, f))
@@ -366,7 +325,7 @@ impl Project {
                 self.changed = None;
                 self.error = None;
             }
-            Err(e) => self.error = Some(format!("The findings are not saved: {e:#}")),
+            Err(e) => self.error = Some(format!("The notes are not saved: {e:#}")),
         }
     }
 
@@ -374,7 +333,7 @@ impl Project {
         let now_there = stamp(&self.path);
         if self.unreadable && now_there.is_some() {
             let kept = self.set_aside("unreadable")?;
-            self.note = Some(format!("The unreadable findings file is now called {kept}."));
+            self.message = Some(format!("The unreadable file with notes is now called {kept}."));
             self.unreadable = false;
         } else if now_there.is_some() && now_there != self.seen {
             // another program has written to the file since
@@ -382,7 +341,7 @@ impl Project {
             if let Ok(theirs) = std::fs::read_to_string(&self.path).map_err(Into::into).and_then(|t| parse(&t)) {
                 self.merge(theirs);
             }
-            self.note = Some(format!(
+            self.message = Some(format!(
                 "Another program has changed {} too. Both versions were put together, the other one is kept as {kept}.",
                 self.file_name()
             ));
@@ -393,7 +352,7 @@ impl Project {
         top.insert("cloud".into(), self.cloud.clone().into());
         top.insert("saved".into(), now().into());
         top.entry("meta").or_insert_with(|| Value::Object(Map::new()));
-        let mut list = self.findings.iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>()?;
+        let mut list = self.list.iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>()?;
         list.extend(self.rest.entries.iter().cloned());
         top.insert("findings".into(), list.into());
         let text = serde_json::to_string_pretty(&top)?;
@@ -411,22 +370,22 @@ impl Project {
         let name = self.file_name();
         let stem = name.strip_suffix(".json").unwrap_or(&name);
         let copy = format!("{stem}.{why}-{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}.json");
-        std::fs::copy(&self.path, self.path.with_file_name(&copy)).context("The old findings file cannot be kept")?;
+        std::fs::copy(&self.path, self.path.with_file_name(&copy)).context("The old file with notes cannot be kept")?;
         Ok(copy)
     }
 
-    /// Adds what is only in the other version. Of a finding in both, the one changed last counts.
+    /// Adds what is only in the other version. Of a note in both, the one changed last counts.
     fn merge(&mut self, theirs: Content) {
-        for f in theirs.findings {
-            match self.findings.iter_mut().find(|m| m.id == f.id) {
-                // two findings that were added at the same time got the same number
+        for f in theirs.list {
+            match self.list.iter_mut().find(|m| m.id == f.id) {
+                // two notes that were added at the same time got the same number
                 Some(mine) if f.created != mine.created && f.position != mine.position => {
                     let id = self.next_id();
-                    self.findings.push(Finding { id, ..f });
+                    self.list.push(Note { id, ..f });
                 }
                 Some(mine) if f.updated > mine.updated => *mine = f,
                 Some(_) => {}
-                None if !self.removed.contains(&f.id) => self.findings.push(f),
+                None if !self.removed.contains(&f.id) => self.list.push(f),
                 None => {}
             }
         }
@@ -440,7 +399,7 @@ impl Project {
         }
     }
 
-    /// Stores the findings in another place from now on, when the folder of the cloud can't be written to.
+    /// Stores the notes in another place from now on, when the folder of the cloud can't be written to.
     pub fn move_to(&mut self, path: PathBuf) {
         self.path = path;
         // what is there already is put together with these, see `write`
@@ -459,7 +418,7 @@ impl Project {
     }
 }
 
-impl Drop for Project {
+impl Drop for Notes {
     /// Also when the program ends because of an error.
     fn drop(&mut self) {
         self.save_now();
@@ -499,14 +458,14 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("pcv_findings_{name}"));
+        let d = std::env::temp_dir().join(format!("pcv_notes_{name}"));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
     }
 
-    fn open(d: &Path) -> Project {
-        Project::open_in(&Location::File(d.join("line.copc.laz")), "line.copc.laz", &d.join("documents"))
+    fn open(d: &Path) -> Notes {
+        Notes::open_in(&Location::File(d.join("line.copc.laz")), "line.copc.laz", &d.join("documents"))
     }
 
     fn files(d: &Path) -> Vec<String> {
@@ -539,14 +498,15 @@ mod tests {
         let d = folder("roundtrip");
         let mut p = open(&d);
         assert_eq!((p.next_id().as_str(), p.is_saved()), ("F-001", true));
-        p.add(Finding::point(p.next_id(), DVec3::new(640_010.0, 2_600_020.0, 15.5)));
-        p.add(Finding::along(p.next_id(), DVec3::new(640_000.0, 2_600_000.0, 10.0), DVec3::new(640_010.0, 2_600_000.0, 10.0)));
+        p.add(Note::new(p.next_id(), DVec3::new(640_010.0, 2_600_020.0, 15.5)));
+        let size = Some([10.0, 3.5, 2.5]);
+        p.add(Note { kind: "box".into(), size, bearing: 90.0, ..Note::new(p.next_id(), DVec3::new(640_005.0, 2_600_000.0, 10.0)) });
         assert!(p.tick().is_some() && !p.path.exists(), "it waits for a pause");
         p.save_now();
         assert!(p.is_saved() && p.error.is_none(), "{:?}", p.error);
         let q = open(&d);
-        assert_eq!(q.findings, p.findings);
-        let b = &q.findings[1];
+        assert_eq!(q.list, p.list);
+        let b = &q.list[1];
         assert_eq!((b.bearing, b.box_size().unwrap().x), (90.0, 10.0));
         let size = b.bounds().size();
         assert!((size.x - 10.0).abs() < 1e-6 && (size.y - 3.5).abs() < 1e-6, "{size}");
@@ -558,21 +518,21 @@ mod tests {
         let d = folder("tolerant");
         let text = r#"{"format":"point-cloud-viewer-inspection","version":3,"cloud":"line","saved":"x","reviewer":"MM",
             "meta":{"title":"T","client":"Acme"},
-            "findings":[{"id":"F-001","kind":"point","position":[1,2,3],"title":null,"photo":"a.jpg"},
+            "findings":[{"id":"F-001","kind":"point","position":[1,2,3],"title":null,"photo":"a.jpg","severity":"High"},
                         {"id":"F-002","kind":"point","position":[1,2]},
                         {"id":"F-007","kind":"box","position":[1,2,3],"size":[4,5,6],"view":{"position":[0,0,9],"focal":[0,0,0],"lens":7}}]}"#;
         std::fs::write(d.join("line.inspection.json"), text).unwrap();
         let mut p = open(&d);
-        assert_eq!(p.findings.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["F-001", "F-007"]);
-        assert!(p.note.as_deref().unwrap().contains("1 of the entries"));
+        assert_eq!(p.list.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["F-001", "F-007"]);
+        assert!(p.message.as_deref().unwrap().contains("1 of the entries"));
         assert_eq!(p.next_id(), "F-008");
-        p.findings[0].severity = "High".into();
+        p.list[0].title = "here".into();
         p.touch();
         p.save_now();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&p.path).unwrap()).unwrap();
         assert_eq!((&v["reviewer"], &v["version"], &v["meta"]["client"]), (&"MM".into(), &3.into(), &"Acme".into()));
         let list = v["findings"].as_array().unwrap();
-        assert_eq!((list.len(), &list[0]["photo"], &list[0]["severity"]), (3, &"a.jpg".into(), &"High".into()));
+        assert_eq!((list.len(), &list[0]["photo"], &list[0]["severity"], &list[0]["title"]), (3, &"a.jpg".into(), &"High".into(), &"here".into()));
         assert_eq!((&list[1]["view"]["lens"], &list[2]["position"]), (&7.into(), &serde_json::json!([1, 2])));
     }
 
@@ -581,16 +541,16 @@ mod tests {
         let d = folder("broken");
         std::fs::write(d.join("line.inspection.json"), "{\"findings\": [ {\"id\"").unwrap();
         let mut p = open(&d);
-        assert!(p.findings.is_empty() && p.note.as_deref().unwrap().contains("cannot be read"));
+        assert!(p.list.is_empty() && p.message.as_deref().unwrap().contains("cannot be read"));
         p.save_now();
         assert_eq!(files(&d).len(), 1, "opening alone changes nothing");
-        p.add(Finding::point(p.next_id(), DVec3::ONE));
+        p.add(Note::new(p.next_id(), DVec3::ONE));
         p.save_now();
         let f = files(&d);
         assert_eq!(f.len(), 2, "{f:?}");
         let kept = f.iter().find(|n| n.contains("unreadable")).unwrap();
         assert!(std::fs::read_to_string(d.join(kept)).unwrap().starts_with("{\"findings\": [ {\"id\""));
-        assert_eq!(open(&d).findings.len(), 1);
+        assert_eq!(open(&d).list.len(), 1);
     }
 
     #[test]
@@ -598,22 +558,22 @@ mod tests {
         let d = folder("merge");
         let mut a = open(&d);
         for i in 0..3 {
-            a.add(Finding::point(a.next_id(), DVec3::splat(i as f64)));
+            a.add(Note::new(a.next_id(), DVec3::splat(i as f64)));
         }
         a.save_now();
         let mut b = open(&d);
-        b.findings[0].title = "changed there".into();
-        b.findings[0].updated = "2999-01-01T00:00:00".into();
-        b.add(Finding::point(b.next_id(), DVec3::splat(9.0)));
+        b.list[0].title = "changed there".into();
+        b.list[0].updated = "2999-01-01T00:00:00".into();
+        b.add(Note::new(b.next_id(), DVec3::splat(9.0)));
         b.touch();
         std::thread::sleep(Duration::from_millis(20));
         b.save_now();
-        a.findings[1].title = "changed here".into();
+        a.list[1].title = "changed here".into();
         a.remove("F-003");
         a.save_now();
-        assert!(a.note.as_deref().unwrap().contains("Another program"));
+        assert!(a.message.as_deref().unwrap().contains("Another program"));
         let c = open(&d);
-        let titles: Vec<(&str, &str)> = c.findings.iter().map(|f| (f.id.as_str(), f.title.as_str())).collect();
+        let titles: Vec<(&str, &str)> = c.list.iter().map(|f| (f.id.as_str(), f.title.as_str())).collect();
         assert_eq!(titles, [("F-001", "changed there"), ("F-002", "changed here"), ("F-004", "")]);
         assert!(files(&d).iter().any(|n| n.contains("before-merge")));
         // an undone removal comes back in its place
@@ -621,7 +581,7 @@ mod tests {
         let (at, f) = c.remove("F-002").unwrap();
         assert_eq!(c.next_id(), "F-005");
         c.restore(at, f);
-        assert_eq!(c.findings[1].id, "F-002");
+        assert_eq!(c.list[1].id, "F-002");
     }
 
     #[test]
@@ -630,7 +590,7 @@ mod tests {
         let mut p = open(&d);
         // a folder in the way can't be replaced by a file
         std::fs::create_dir_all(d.join("line.inspection.json").join("x")).unwrap();
-        p.add(Finding::point(p.next_id(), DVec3::ONE));
+        p.add(Note::new(p.next_id(), DVec3::ONE));
         p.save_now();
         assert!(!p.is_saved() && p.error.is_some());
         p.move_to(d.join("documents").join("line.inspection.json"));
@@ -643,42 +603,42 @@ mod tests {
         let place = d.clone();
         let _ = std::thread::Builder::new().name(crate::stream::THREAD_NAME.into()).spawn(move || {
             let mut p = open(&place);
-            p.add(Finding::point(p.next_id(), DVec3::ONE));
+            p.add(Note::new(p.next_id(), DVec3::ONE));
             panic!("the graphics card is gone");
         }).unwrap().join();
-        assert_eq!(open(&d).findings.len(), 1);
+        assert_eq!(open(&d).list.len(), 1);
     }
 
     #[test]
-    fn two_new_findings_with_the_same_number_both_stay() {
+    fn two_new_notes_with_the_same_number_both_stay() {
         let d = folder("numbers");
         let (mut a, mut b) = (open(&d), open(&d));
-        a.add(Finding { title: "mine".into(), ..Finding::point("F-001".into(), DVec3::splat(1.0)) });
-        b.add(Finding { title: "theirs".into(), created: "2020-01-01T00:00:00".into(), ..Finding::point("F-001".into(), DVec3::splat(2.0)) });
+        a.add(Note { title: "mine".into(), ..Note::new("F-001".into(), DVec3::splat(1.0)) });
+        b.add(Note { title: "theirs".into(), created: "2020-01-01T00:00:00".into(), ..Note::new("F-001".into(), DVec3::splat(2.0)) });
         b.save_now();
         a.save_now();
-        let titles: Vec<(String, String)> = open(&d).findings.iter().map(|f| (f.id.clone(), f.title.clone())).collect();
+        let titles: Vec<(String, String)> = open(&d).list.iter().map(|f| (f.id.clone(), f.title.clone())).collect();
         assert_eq!(titles, [("F-001".into(), "mine".into()), ("F-002".into(), "theirs".to_string())]);
     }
 
     #[test]
-    fn newer_findings_in_the_documents_are_found_and_not_overwritten() {
+    fn newer_notes_in_the_documents_are_found_and_not_overwritten() {
         let d = folder("newer");
         let own = own_place(&Location::File(d.join("line.copc.laz")), "line.copc.laz", &d.join("documents"));
         let mut p = open(&d);
-        p.add(Finding::point("F-001".into(), DVec3::splat(1.0)));
+        p.add(Note::new("F-001".into(), DVec3::splat(1.0)));
         p.save_now();
-        // the folder can't be written to any more, so the next session keeps its findings in the documents
+        // the folder can't be written to any more, so the next session keeps its notes in the documents
         let mut q = open(&d);
-        q.add(Finding::point("F-002".into(), DVec3::splat(2.0)));
+        q.add(Note::new("F-002".into(), DVec3::splat(2.0)));
         std::thread::sleep(Duration::from_millis(20));
         q.move_to(own.clone());
         let r = open(&d);
-        assert_eq!((r.path.clone(), r.findings.len()), (own.clone(), 2));
+        assert_eq!((r.path.clone(), r.list.len()), (own.clone(), 2));
         // moving onto a file that is there already keeps what it holds
-        let mut s = Project::open_in(&Location::File(d.join("other.laz")), "other.laz", &d.join("documents"));
-        s.add(Finding::point("F-007".into(), DVec3::splat(7.0)));
+        let mut s = Notes::open_in(&Location::File(d.join("other.laz")), "other.laz", &d.join("documents"));
+        s.add(Note::new("F-007".into(), DVec3::splat(7.0)));
         s.move_to(own);
-        assert!(s.is_saved() && open(&d).findings.len() == 3, "{:?}", open(&d).findings);
+        assert!(s.is_saved() && open(&d).list.len() == 3, "{:?}", open(&d).list);
     }
 }

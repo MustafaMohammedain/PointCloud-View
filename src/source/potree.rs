@@ -11,9 +11,9 @@ use serde::Deserialize;
 use super::copc::attrs_of;
 use super::crs::Crs;
 use super::file::{Bytes, PointFile};
-use super::las::{to_byte, LasHeader, Records};
+use super::las::{angle_code, to_byte, LasHeader, Records};
 use super::location::Location;
-use super::{Closest, CloudInfo, PointDetails, PointSource, Tree};
+use super::{Closest, CloudInfo, PointDetails, PointSource, Tree, NO_COLOURS};
 use crate::octree::{Aabb, DecodedNode, HierarchyEntry, RawPoint, VoxelKey};
 use crate::packed::{Attrs, PackedPoint};
 
@@ -312,6 +312,7 @@ impl PotreeSource {
             a.histogram.iter().take(256).enumerate().filter(|(_, n)| **n > 0).map(|(c, n)| (c as u8, *n)).collect()
         });
         // the largest colour value is in the metadata; if not, 16 bits are the rule for Potree 2
+        let maybe_empty = find("rgb").is_some_and(|a| !a.max.is_empty() && a.max.iter().all(|v| *v == 0.0));
         let wide_rgb = find("rgb").is_none_or(|a| a.max.is_empty() || a.max.iter().any(|v| *v > 255.0));
         let info = CloudInfo {
             display_name: if m.name.trim().is_empty() { folder.name() } else { m.name.trim().to_string() },
@@ -322,6 +323,7 @@ impl PotreeSource {
             root,
             root_spacing: if m.spacing > 0.0 { m.spacing } else { root.max_extent() / 128.0 },
             has_rgb: slots.rgb.is_some(),
+            has_lines: slots.rgb.is_none() && slots.source_id.is_some(),
             has_intensity: slots.intensity.is_some(),
             has_class: slots.class.is_some(),
             has_returns: slots.returns.is_some(),
@@ -342,7 +344,7 @@ impl PotreeSource {
             packed_sizes.push((at, packed));
             at += a.size;
         }
-        Ok(Self {
+        let mut source = Self {
             info,
             octree,
             brotli: encoding == "BROTLI",
@@ -352,7 +354,21 @@ impl PotreeSource {
             packed_sizes,
             wide_rgb,
             tree: RwLock::new(tree),
-        })
+        };
+        // not every program writes the largest value, so the points have the last word
+        if maybe_empty && source.slots.rgb.is_some() && !source.has_colours() {
+            source.slots.rgb = None;
+            (source.info.has_rgb, source.info.has_lines) = (false, source.slots.source_id.is_some());
+            source.info.notes.push(NO_COLOURS.into());
+        }
+        Ok(source)
+    }
+
+    /// Looks at the first node with points. What can't be read says nothing about colours.
+    fn has_colours(&self) -> bool {
+        let first = self.tree().iter().filter(|(_, e)| e.point_count > 0).map(|(k, _)| *k).min();
+        let Some((key, slot)) = first.zip(self.slots.rgb.as_ref()) else { return true };
+        self.with_node(key, |d| (0..d.points).any(|i| d.rgb(slot, i) != [0; 3])).unwrap_or(true)
     }
 
     /// Reads and unpacks a node, and hands it to `f`.
@@ -396,7 +412,10 @@ impl PotreeSource {
         Attrs {
             rgb: match &s.rgb {
                 Some(slot) => d.rgb(slot, i).map(|v| to_byte(v, self.wide_rgb)),
-                None => [(intensity >> 8) as u8; 3],
+                None => {
+                    let line = whole(&s.source_id) as u16;
+                    [(line ^ line >> 8) as u8, angle_code(0.0), 0]
+                }
             },
             class: whole(&s.class) as u8,
             intensity,
@@ -617,6 +636,8 @@ mod tests {
                 }
             }
             assert_eq!(n, 20_000);
+            // Windows keeps a folder while its files are open
+            drop(src);
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
@@ -642,7 +663,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let message = |d: &Path| open(d, &Progress::default()).err().unwrap().to_string();
-        assert!(message(&dir).contains("no Potree 2.0 cloud"));
+        assert!(message(&dir).contains("no point clouds"));
         std::fs::write(dir.join("cloud.js"), "{}").unwrap();
         assert!(message(&dir).contains("Potree 1"));
         std::fs::write(dir.join("metadata.json"), "{}").unwrap();

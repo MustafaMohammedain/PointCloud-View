@@ -43,7 +43,6 @@ pub struct Palette {
     pub positive: (Color32, Color32),
     pub negative: (Color32, Color32),
     pub warning: (Color32, Color32),
-    pub neutral: (Color32, Color32),
     pub scrim: Color32,
 }
 
@@ -95,7 +94,6 @@ impl Theme {
                 positive: (rgb(0x183229), rgb(0x63CF94)),
                 negative: (rgb(0x35211F), rgb(0xFF8F85)),
                 warning: (rgb(0x302A1C), rgb(0xF0B657)),
-                neutral: (rgba(0xB6C0CB, 0.13), rgb(0xC6D0D6)),
                 scrim: rgba(0x050A0D, 0.62),
             },
             Theme::Light => Palette {
@@ -124,7 +122,6 @@ impl Theme {
                 positive: (rgb(0xE4F1E8), rgb(0x1D7543)),
                 negative: (rgb(0xFBE7E5), rgb(0xB42318)),
                 warning: (rgb(0xF8EEDC), rgb(0x8A5300)),
-                neutral: (rgb(0xE9EDF0), rgb(0x344550)),
                 scrim: rgba(0x0E1B24, 0.34),
             },
         }
@@ -242,7 +239,7 @@ pub fn apply(ctx: &egui::Context, theme: Theme) {
         s.spacing.button_padding = egui::vec2(9.0, 5.0);
         s.spacing.interact_size = egui::vec2(34.0, 28.0);
         s.spacing.menu_margin = Margin::same(6);
-        s.spacing.scroll = egui::style::ScrollStyle { bar_width: 6.0, floating_allocated_width: 0.0, ..egui::style::ScrollStyle::floating() };
+        s.spacing.scroll = egui::style::ScrollStyle { bar_width: 6.0, floating_allocated_width: 0.0, active_handle_opacity: 0.3, interact_handle_opacity: 0.7, ..egui::style::ScrollStyle::floating() };
         s.interaction.selectable_labels = false;
         s.interaction.tooltip_delay = 0.35;
         s.animation_time = 0.12;

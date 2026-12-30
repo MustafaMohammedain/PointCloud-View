@@ -5,29 +5,35 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use eframe::egui::{self, pos2, vec2, Align2, Rect};
 use eframe::egui_wgpu::{self, wgpu};
+use glam::DVec2;
 
 use crate::app::Shell;
-use crate::cloud::{backdrop, Cloud, Tool};
 use crate::renderer::{Picture, Renderer};
 use crate::theme;
 use crate::view3d::{legend, marks, Overlay};
 use crate::widgets;
-
-/// Longest side that every graphics card supports.
-const LONGEST: f64 = 8192.0;
+use crate::world::{Tool, World};
 
 pub struct Image {
     pub size: [u32; 2],
     pub rgba: Vec<u8>,
 }
 
+/// Twice as many pixels as in the window, unless that is too much for the graphics card.
+fn scale_for(size: DVec2, limits: &wgpu::Limits, pixels: f64) -> f64 {
+    let longest = limits.max_texture_dimension_2d as f64 / size.max_element().max(1.0);
+    // it has to go through a single buffer on its way back
+    let pixels = pixels.min(limits.max_buffer_size as f64 / 4.3);
+    let fits = longest.min((pixels / (size.x * size.y).max(1.0)).sqrt());
+    // the window itself has fitted
+    fits.clamp(longest.min(1.0), 2.0)
+}
+
 /// Makes the picture. The caller writes it, which takes longer.
-pub fn take(rs: &egui_wgpu::RenderState, shell: &Shell, cloud: &Cloud) -> Result<Image> {
-    let view = cloud.view.as_ref().context("There is nothing to see yet")?;
-    let scale = (LONGEST / view.size.max_element()).min(2.0);
-    let (scene, view) = cloud
-        .picture(&shell.settings, backdrop(&shell.settings), &shell.colour_table, scale)
-        .context("There is nothing to see yet")?;
+pub fn take(rs: &egui_wgpu::RenderState, shell: &Shell, world: &World) -> Result<Image> {
+    let view = world.view.as_ref().context("There is nothing to see yet")?;
+    let scale = scale_for(view.size, &rs.device.limits(), shell.tuner.machine.picture_pixels());
+    let (scene, view) = world.picture(&shell.settings, &shell.tuner, &shell.colour_table, scale).context("There is nothing to see yet")?;
     let size = scene.size;
     let picture = Picture::new(&rs.device, size);
     let target = picture.view();
@@ -39,7 +45,7 @@ pub fn take(rs: &egui_wgpu::RenderState, shell: &Shell, cloud: &Cloud) -> Result
     );
 
     // the marks and the scale, drawn by a second window that exists only in memory
-    let density = (cloud.density * scale) as f32;
+    let density = (world.density * scale) as f32;
     let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(size[0] as f32, size[1] as f32) / density);
     let ctx = egui::Context::default();
     ctx.set_fonts(theme::fonts());
@@ -56,15 +62,15 @@ pub fn take(rs: &egui_wgpu::RenderState, shell: &Shell, cloud: &Cloud) -> Result
             }
             let painter = ctx.layer_painter(egui::LayerId::background());
             let o = Overlay { painter: &painter, view: &view, origin: area.min, density: density as f64, p: &shell.p };
-            marks(&o, cloud, Tool::Navigate, false);
+            marks(&o, world, Tool::Navigate, false);
             let inner = area.shrink(12.0);
-            let upp = cloud.camera.metres_per_point(area.height() as f64);
-            let exact = cloud.camera.parallel && cloud.camera.is_plan();
-            let end = widgets::scale_bar(&painter, &shell.p, inner.left_bottom(), upp, exact, cloud.unit());
-            legend(&painter, &shell.p, cloud, pos2(end + 8.0, inner.bottom()));
-            widgets::compass(&painter, &shell.p, inner.right_bottom() - vec2(20.0, 20.0), cloud.camera.pose.yaw, false);
-            if cloud.source.info().thinned > 1 {
-                let text = format!("1 of {} points", cloud.source.info().thinned);
+            let upp = world.camera.metres_per_point(area.height() as f64);
+            let exact = world.camera.parallel && world.camera.is_plan();
+            let end = widgets::scale_bar(&painter, &shell.p, inner.left_bottom(), upp, exact, world.unit());
+            legend(&painter, &shell.p, world, pos2(end + 8.0, inner.bottom()));
+            widgets::compass(&painter, &shell.p, inner.right_bottom() - vec2(20.0, 20.0), world.camera.pose.yaw, false);
+            if let Some(thinned) = world.visible().map(|l| l.source.info().thinned).max().filter(|t| *t > 1) {
+                let text = format!("1 of {thinned} points");
                 painter.text(inner.right_top(), Align2::RIGHT_TOP, text, theme::regular(12.0), shell.p.muted);
             }
         });
@@ -123,6 +129,19 @@ pub fn write(path: &Path, image: Image) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_are_as_large_as_the_card_allows() {
+        let limits = |side: u32| wgpu::Limits { max_texture_dimension_2d: side, max_buffer_size: 1 << 30, ..Default::default() };
+        let laptop = DVec2::new(2100.0, 1260.0);
+        assert_eq!(scale_for(laptop, &limits(16_384), 40e6), 2.0);
+        // a screen with 8K: the long side counts, then the memory
+        let huge = DVec2::new(7680.0, 4320.0);
+        assert_eq!(scale_for(huge, &limits(16_384), 400e6), 2.0);
+        assert!((scale_for(huge, &limits(8192), 400e6) - 8192.0 / 7680.0).abs() < 1e-9);
+        assert!((scale_for(huge, &limits(16_384), 75e6) - (75e6f64 / (7680.0 * 4320.0)).sqrt()).abs() < 1e-9);
+        assert_eq!(scale_for(huge, &limits(16_384), 5e6), 1.0);
+    }
 
     #[test]
     fn pictures_are_called_png_and_replace_nothing_unasked() {
