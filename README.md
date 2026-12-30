@@ -33,6 +33,8 @@
 
 No Python, Conda, or extra runtime DLLs are needed.
 
+> **Took "Code → Download ZIP" instead?** That is the source code, without the program. Get the file from [Releases](https://github.com/MustafaMohammedain/PointCloud-View/releases/latest), or double-click `Rebuild Release.cmd`: on a computer without Rust, it offers to download the finished program.
+
 ## Supported formats
 | Format | How it opens |
 |---|---|
@@ -107,7 +109,7 @@ There are no fixed limits: points, memory, reading threads (all processors but o
 5. **Nothing is drawn twice.** At rest the last picture is reused. Colours, classes, the height slice and the clipping box are applied by the graphics card.
 
 ## Build and command line
-- **Build from source:** `cargo build --release` (or double-click `Rebuild Release.cmd` for offline rebuilds with Rust and the Visual Studio C++ Build Tools).
+- **Build from source:** `cargo build --release` (or double-click `Rebuild Release.cmd`). It needs Rust and the Visual Studio C++ Build Tools. Only the first build needs the internet.
 - **Tests:** `cargo test --release --offline`
 - **Shortcuts:** `Create Desktop & Start Menu Shortcut.cmd`
 - **Open from the command line:** `"PointCloud View.exe" <files, folders or links>` shows all of them together.

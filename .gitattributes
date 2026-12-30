@@ -1,0 +1,2 @@
+# Windows runs these files reliably only with its own line ends, also in the ZIP that GitHub makes.
+*.cmd text eol=crlf
