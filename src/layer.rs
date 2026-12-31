@@ -427,6 +427,7 @@ impl Layer {
             size: n.size,
             gap: n.gap,
             gaps: n.gaps,
+            wide: n.wide,
             fine_gap: n.fine_gap,
             thinner: Drawn::thinner(seen, n.points.len() as u32),
             step,

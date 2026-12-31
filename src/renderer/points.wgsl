@@ -227,6 +227,10 @@ fn size_of(p: vec4<u32>, slot: u32, w: f32) -> f32 {
         // The size that was asked for is meant for all points. While some are left out, the others have to fill in for
         // them, or a surface would turn dark and full of holes in every movement.
         px = max(px, closed * smoothstep(1.0, 1.6, gap));
+        // No point is smaller than a pixel. One that stands for several others covers as much as all of them would, also
+        // where the ground is so thin that its gaps are not closed. Up to 4 pixels: more would be a blob, not ground.
+        let apart = own * scene.style.x / w;
+        px = max(px, min(exp2(0.5 * f32(min(step_of(slot), 4u))), apart * 1.9) * smoothstep(1.0, 1.6, apart));
     }
     return clamp(px, 1.0, scene.viewport.w);
 }

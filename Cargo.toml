@@ -1,6 +1,6 @@
 [package]
 name = "pointcloud-view"
-version = "0.4.6"
+version = "0.4.7"
 edition = "2021"
 description = "PointCloud View - desktop viewer for point clouds (COPC, Potree 2.0, LAS, LAZ, E57, PLY, PCD and text)"
 license = "GPL-3.0-or-later"

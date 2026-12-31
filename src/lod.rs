@@ -286,6 +286,8 @@ pub struct Drawn {
     pub gap: f32,
     /// The same for each octant, see `DecodedNode::gaps`.
     pub gaps: [f32; 8],
+    /// See `DecodedNode::wide`.
+    pub wide: [f32; 8],
     pub fine_gap: f32,
     /// Its points are this much farther apart because some classes are hidden: 1 and 0.2 for each step, up to 15.
     pub thinner: u32,
@@ -313,11 +315,17 @@ pub struct Drawn {
 /// thinner is no surface, but the path of the scanner, a wire or dust. Its points would become larger than anything else.
 pub const WIDEST: f64 = 2.0;
 
+/// On ground that is scanned evenly, but at random places, 95 % of it have no gaps above this many times the usual one.
+const EVEN: f32 = 2.0;
+
 impl Drawn {
-    /// The distance between points in an octant that decides how large they are drawn.
+    /// The distance between points in an octant that decides how they are drawn. Where the ground is uneven, that of its
+    /// thinner part counts.
     fn gap_in(&self, octant: usize) -> f64 {
-        let gap = self.gaps[octant] * self.thinned();
-        (if self.last >> octant & 1 == 1 { gap.min(self.widest * self.thinned()) } else { gap }) as f64
+        let gap = self.gaps[octant].max(self.wide[octant] / EVEN) * self.thinned();
+        // a point that stands for others has to be larger than a dot there, too
+        let believed = self.last >> octant & 1 == 1 && self.step == 0;
+        (if believed { gap.min(self.widest * self.thinned()) } else { gap }) as f64
     }
 
     /// How much farther apart its points are than all of them would be.
@@ -788,8 +796,17 @@ mod tests {
         gaps[3] *= 3.0;
         nodes.insert(root.child(1), Drawn { gaps, ..node(pixel * 0.9, 255) });
         assert!(!dense(&nodes));
-        // points that are far apart where the cloud ends are no surface: dots are enough
-        nodes.insert(root.child(1), Drawn { last: 1, widest: (pixel * 0.5) as f32, ..node(pixel * 2.0, 1) });
+        // close together as a rule, but not on all of the ground
+        let wide = |times: f64| [(pixel * 0.9 * times) as f32; 8];
+        nodes.insert(root.child(1), Drawn { wide: wide(2.1), ..node(pixel * 0.9, 255) });
         assert!(dense(&nodes));
+        nodes.insert(root.child(1), Drawn { wide: wide(3.0), ..node(pixel * 0.9, 255) });
+        assert!(!dense(&nodes));
+        // points that are far apart where the cloud ends are no surface: dots are enough, unless they stand for others
+        let end = Drawn { last: 1, widest: (pixel * 0.3) as f32, ..node(pixel * 2.0, 1) };
+        nodes.insert(root.child(1), end);
+        assert!(dense(&nodes));
+        nodes.insert(root.child(1), Drawn { step: 2, ..end });
+        assert!(!dense(&nodes));
     }
 }

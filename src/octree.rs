@@ -196,6 +196,8 @@ pub struct DecodedNode {
     /// The distance that counts in each octant: `gap`, or a larger one where a good part of the ground is thinner. Most
     /// points can lie on a dense strip that covers hardly anything. As large as the octant where there are no points.
     pub gaps: [f32; 8],
+    /// The distance that is not exceeded on nearly all of each octant's ground, see `wide_gaps`.
+    pub wide: [f32; 8],
     /// Which eighths of each octant hold points, one bit each. The file's list says which of them have finer nodes.
     pub parts: [u8; 8],
     pub has_rgb: bool,
@@ -228,6 +230,7 @@ impl DecodedNode {
             gap: 0.0,
             fine_gap: 0.0,
             gaps: [cube.max_extent() as f32 * 0.5; 8],
+            wide: [cube.max_extent() as f32 * 0.5; 8],
             parts: [0; 8],
             has_rgb: false,
             classes: Vec::new(),
@@ -303,6 +306,7 @@ impl DecodedNode {
         // a file can promise anything, also points that are closer together than positions can be told apart
         let limit = limit.clamp(4.0 / QUANT_STEPS as f32, 1.0);
         let (gap, fine_gap) = measure_gaps(&mut points, limit);
+        let wide = wide_gaps(&points).map(|g| g * size as f32);
         mark_single(&mut points, gap, limit);
         let gaps = octant_gaps(&points, gap, if spacing.is_finite() && spacing > 0.0 { (spacing / size) as f32 } else { 1.0 }).map(|g| g * size as f32);
         let (gap, fine_gap) = (gap * size as f32, fine_gap * size as f32);
@@ -343,7 +347,7 @@ impl DecodedNode {
             false => Vec::new(),
         };
         let classes = (0u16..256).filter(|&c| histogram[c as usize] > 0).map(|c| (c as u8, histogram[c as usize])).collect();
-        Self { key, origin, size, points, blocks, bounds, gap, fine_gap, gaps, parts, has_rgb, classes, octants, few, aligned: true }
+        Self { key, origin, size, points, blocks, bounds, gap, fine_gap, gaps, wide, parts, has_rgb, classes, octants, few, aligned: true }
     }
 }
 
@@ -581,6 +585,26 @@ fn octant_gaps(points: &[PackedPoint], usual: f32, promised: f32) -> [f32; 8] {
     })
 }
 
+/// The distance between points in each octant that is not exceeded on 95 % of its ground, as a fraction of the node. The
+/// usual distance says little where the ground gets thinner: few points stand there, but they stand for much of it.
+fn wide_gaps(points: &[PackedPoint]) -> [f32; 8] {
+    const REST: f32 = 0.05;
+    let mut histogram = [[0u32; 256]; 8];
+    for p in points {
+        histogram[octant(p.q())][p.gap_code() as usize] += 1;
+    }
+    histogram.map(|h| {
+        let ground = |(code, n): (usize, &u32)| *n as f32 * gap_from_code(code as u32).powi(2);
+        let mut left = h.iter().enumerate().map(ground).sum::<f32>() * REST;
+        // low codes stand for large gaps
+        let code = h.iter().enumerate().position(|c| {
+            left -= ground(c);
+            left < 0.0
+        });
+        code.map_or(0.0, |c| gap_from_code(c as u32))
+    })
+}
+
 /// Finds points that stand by themselves or with a few others, such as the top of a lamp post. A point is drawn as large
 /// as the space around it, so that surfaces look closed. These have much space, but there is nothing to close: they would
 /// only be the largest points of the picture.
@@ -761,6 +785,26 @@ mod tests {
         let node = DecodedNode::from_raw(VoxelKey::ROOT, &cube, false, 40.0 / 128.0, &raw);
         // 50 points on 400 m2 are 2.8 m apart, whatever the format promises
         assert!(node.gap < 0.05 && (1.5..5.0).contains(&node.gaps[0]), "{} {:?}", node.gap, node.gaps);
+    }
+
+    #[test]
+    fn ground_that_gets_thinner_is_wide_in_places() {
+        let mut seed = 9;
+        let mut raw = Vec::new();
+        for _ in 0..60_000 {
+            // one octant with 200 points per m2 everywhere, one in which they get fewer from left to right
+            let (x, y) = (random(&mut seed) * 20.0, random(&mut seed) * 20.0);
+            raw.push(DVec3::new(x, y, 5.0));
+            if random(&mut seed) < (-x / 7.0).exp() {
+                raw.push(DVec3::new(x + 20.0, y, 5.0));
+            }
+        }
+        let raw: Vec<RawPoint> = raw.into_iter().map(|pos| RawPoint { pos, attrs: Attrs::default() }).collect();
+        let node = DecodedNode::from_raw(VoxelKey::ROOT, &Aabb::cube(DVec3::ZERO, 40.0), false, 40.0 / 128.0, &raw);
+        // even ground at random places, see `lod::EVEN`
+        assert!((1.6..2.0).contains(&(node.wide[0] / node.gap)), "{} {:?}", node.gap, node.wide);
+        assert!(node.wide[1] > node.gap * 3.0, "{} {:?}", node.gap, node.wide);
+        assert_eq!(node.wide[3], 0.0);
     }
 
     /// A lamp post and a wire are no surface, thin ground beside something dense is one.
