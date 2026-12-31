@@ -321,7 +321,7 @@ impl PotreeSource {
             thinned: 1,
             bounds,
             root,
-            root_spacing: if m.spacing > 0.0 { m.spacing } else { root.max_extent() / 128.0 },
+            root_spacing: super::spacing_of(m.spacing, &root),
             has_rgb: slots.rgb.is_some(),
             has_lines: slots.rgb.is_none() && slots.source_id.is_some(),
             has_intensity: slots.intensity.is_some(),
@@ -471,8 +471,8 @@ impl PointSource for PotreeSource {
         .context("The point is no longer in the file")
     }
 
-    fn downloaded(&self) -> u64 {
-        self.octree.downloaded()
+    fn bytes_read(&self) -> u64 {
+        self.octree.bytes_read()
     }
 }
 
@@ -651,7 +651,7 @@ mod tests {
         for address in ["/site", "/site/", "/site/metadata.json", "/site/octree.bin?key=7"] {
             let src = open_any(&Location::parse(&format!("{base}{address}")), &Progress::default()).unwrap();
             assert_eq!(src.tree().keys().map(|k| src.decode(*k).unwrap().points.len()).sum::<usize>(), 6_000);
-            assert!(src.downloaded() > 0 && src.info().location.name() == "site", "{:?}", src.info().location);
+            assert!(src.bytes_read() > 0 && src.info().location.name() == "site", "{:?}", src.info().location);
         }
         assert!(requests.load(std::sync::atomic::Ordering::Relaxed) < 60);
         std::fs::remove_dir_all(&dir).unwrap();

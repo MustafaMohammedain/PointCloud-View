@@ -210,7 +210,7 @@ fn facts(ui: &mut Ui, p: &Palette, l: &Layer) {
     fact(ui, p, "File size", &text::bytes(info.file_size));
     fact(ui, p, "Opened in", &text::duration(l.opened_in.as_secs_f64()));
     if info.location.is_url() {
-        fact(ui, p, "Read from the server", &text::bytes(l.source.downloaded()));
+        fact(ui, p, "Read from the server", &text::bytes(l.source.bytes_read()));
     }
     ui.add_space(6.0);
 }
@@ -432,7 +432,7 @@ fn detail(ui: &mut Ui, shell: &mut Shell, world: &mut World) {
         if s.detail == Detail::Own && before != Detail::Own {
             // start from what was chosen so far
             let a = world.amount;
-            (s.budget, s.spacing, s.memory) = ((a.points as f64 / 1e6).round().max(1.0), a.spacing.max(0.5), a.memory as f64 / 1048576.0);
+            (s.budget, s.spacing, s.memory) = ((a.points as f64 / 1e6).round().max(1.0), a.spacing.max(0.3), a.memory as f64 / 1048576.0);
             shell.advanced = true;
         }
         let text = explain(shell, world);
@@ -451,7 +451,7 @@ fn explain(shell: &Shell, world: &World) -> String {
     let points = text::count(a.points as u64);
     match shell.settings.detail {
         Detail::Own => format!("Your numbers are under Advanced: up to {points} points, one every {:.1} px, {card}.", a.spacing),
-        _ if a.spacing < 0.5 => format!("This data is small enough to draw all of its points. Set aside for them: {card}."),
+        _ if a.spacing <= crate::tuner::ALL => format!("This data is small enough to draw all of its points. Set aside for them: {card}."),
         d => {
             let aim = match d {
                 Detail::Highest => format!("A point every {:.1} px, finer than the screen", a.spacing),
@@ -520,7 +520,7 @@ fn advanced(ui: &mut Ui, shell: &mut Shell, world: &mut World) {
         });
         row(ui, &p, "Finest spacing", "", |ui| {
             value(ui, &p, &format!("{:.1} px", s.spacing));
-            widgets::slider(ui, &p, &mut s.spacing, 0.5..=6.0, true, 110.0, "Finest spacing");
+            widgets::slider(ui, &p, &mut s.spacing, 0.3..=6.0, true, 110.0, "Finest spacing");
         });
         row(ui, &p, "Memory for points", "", |ui| {
             value(ui, &p, &format!("{:.1} GB", s.memory / 1024.0));
@@ -550,6 +550,9 @@ fn advanced(ui: &mut Ui, shell: &mut Shell, world: &mut World) {
     });
     row(ui, &p, "Pick at full density", "Reads the finest points under the cursor first", |ui| {
         widgets::switch(ui, &p, &mut s.full_density, "Pick at full density");
+    });
+    row(ui, &p, "Suggest COPC", "When a file has to be read completely", |ui| {
+        widgets::switch(ui, &p, &mut s.suggest_copc, "Suggest COPC");
     });
     divider(ui, &p);
     fold(ui, &p, "Statistics", &mut shell.statistics);
@@ -623,6 +626,12 @@ fn stats(ui: &mut Ui, shell: &mut Shell, world: &mut World) {
     let lost = sum(&|l| l.stream.lost());
     if lost > 0 {
         fact(ui, &p, "Unreadable nodes", &text::grouped(lost as u64));
+    }
+    if let Some((nodes, bytes)) = shell.loading.rate() {
+        row(ui, &p, "Loading", "Per second, the last time that nodes were missing", |ui| {
+            let much = if bytes >= 1.0 { format!(", {}", text::bytes(bytes as u64)) } else { String::new() };
+            ui.label(egui::RichText::new(format!("{} nodes{much}", text::grouped(nodes.round() as u64))).font(regular(12.8)).color(p.text));
+        });
     }
     let pace = shell.tuner.pace();
     if shell.tuner.measured > 0 {

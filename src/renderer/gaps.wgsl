@@ -94,6 +94,11 @@ fn close_gap(px: vec2<i32>, size: vec2<i32>, own: Out) -> Out {
         }
         if (!found) {
             open += vec3<f32>(vec2<f32>(step) / length, 1.0);
+            // For most pixels of a surface that is clear after three directions. This pass looks at the whole window, so on
+            // a large screen it matters.
+            if (open.z > 2.5) {
+                return own;
+            }
         }
     }
     let apart = dot(open.xy, open.xy);

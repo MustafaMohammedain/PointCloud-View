@@ -41,14 +41,31 @@ pub struct Selection {
     pub cut: bool,
 }
 
-/// Where a node's points are, once it has been read.
-type Bounds<'a> = Box<dyn Fn(&VoxelKey) -> Option<Aabb> + 'a>;
+/// What is known about a node's points once it has been read.
+#[derive(Copy, Clone)]
+pub struct Read {
+    pub bounds: Aabb,
+    /// See `DecodedNode::gaps` and `DecodedNode::parts`.
+    pub gaps: [f32; 8],
+    pub parts: [u8; 8],
+}
+
+impl Read {
+    pub fn new(n: &DecodedNode) -> Self {
+        Self { bounds: n.bounds, gaps: n.gaps, parts: n.parts }
+    }
+}
+
+type Known<'a> = Box<dyn Fn(&VoxelKey) -> Option<Read> + 'a>;
 
 /// One dataset of the scene.
 pub struct Part<'a> {
     pub tree: &'a Tree,
     pub info: &'a CloudInfo,
-    pub bounds: Bounds<'a>,
+    pub known: Known<'a>,
+    /// How far apart the points of a node are that has not been read yet, as a share of what the format promises. Most
+    /// programs write nodes with several times as many points, and all of them would be read for nothing.
+    pub dense: f64,
 }
 
 struct Candidate {
@@ -156,7 +173,7 @@ fn choose(parts: &[Part], view: &View, limits: &Limits, filter: &Filter, thin: b
     }
     let (mut drawn, mut held) = (0, 0);
     while let Some(Candidate { key, part, cube, scale: own, .. }) = heap.pop() {
-        let Part { tree, info, bounds } = &parts[part];
+        let Part { tree, info, known, dense } = &parts[part];
         let Some(entry) = tree.get(&key) else { continue };
         if entry.is_page() {
             out[part].pages.push(key);
@@ -173,7 +190,8 @@ fn choose(parts: &[Part], view: &View, limits: &Limits, filter: &Filter, thin: b
             break;
         }
         // where its own points are is known once it has been read
-        let hidden = bounds(&key).is_some_and(|b| b.is_valid() && !(box_in_planes(&b, &planes) && filter.may_show(&b)));
+        let known = known(&key);
+        let hidden = known.is_some_and(|Read { bounds: b, .. }| b.is_valid() && !(box_in_planes(&b, &planes) && filter.may_show(&b)));
         if !hidden || points == 0 {
             let s = &mut out[part];
             s.nodes.push(key);
@@ -182,7 +200,23 @@ fn choose(parts: &[Part], view: &View, limits: &Limits, filter: &Filter, thin: b
             drawn += part_of(points, step);
             held += points;
         }
-        let spacing = info.root_spacing / (1u64 << key.level.clamp(0, 62)) as f64;
+        let promised = info.root_spacing / (1u64 << key.level.clamp(0, 62)) as f64;
+        let spacing = |octant: usize| match known {
+            _ if points == 0 => promised,
+            Some(n) => n.gaps[octant] as f64,
+            None => promised * dense,
+        };
+        // Some programs pick a node's points at random. Where the scanner stood still, all of them can lie on half a metre,
+        // as if nothing were around it. The list of nodes tells better: finer ones are only where there are points.
+        let blank = |octant: usize, child: &VoxelKey| {
+            let parts = known.filter(|_| points > 0).map_or(u8::MAX, |n| n.parts[octant]);
+            (0..8).filter(|i| parts & (1 << i) == 0).map(|i| child.child(i)).find_map(|k| {
+                let e = tree.get(&k)?;
+                let holds = e.point_count != 0 || (0..8).any(|i| tree.contains_key(&k.child(i)));
+                let cube = overlap(&k.cube(&info.root), &clouds[part]);
+                (holds && cube.is_valid() && box_in_planes(&cube, &planes) && filter.may_show(&cube)).then(|| info.root.max_extent() / (1u64 << k.level.clamp(0, 62)) as f64)
+            })
+        };
         for i in 0..8 {
             let child = key.child(i);
             if !tree.contains_key(&child) {
@@ -193,9 +227,12 @@ fn choose(parts: &[Part], view: &View, limits: &Limits, filter: &Filter, thin: b
                 continue;
             }
             let scale = scale(&cube);
-            let px = spacing * scale;
+            let mut px = spacing(i as usize) * scale;
             if px <= limits.spacing {
-                continue;
+                match blank(i as usize, &child) {
+                    Some(size) if size * scale > limits.spacing => px = size * scale,
+                    _ => continue,
+                }
             }
             heap.push(Candidate { priority: px * attention(view, &cube), part, key: child, cube, scale });
         }
@@ -247,6 +284,8 @@ pub struct Drawn {
     pub origin: DVec3,
     pub size: f64,
     pub gap: f32,
+    /// The same for each octant, see `DecodedNode::gaps`.
+    pub gaps: [f32; 8],
     pub fine_gap: f32,
     /// Its points are this much farther apart because some classes are hidden: 1 and 0.2 for each step, up to 15.
     pub thinner: u32,
@@ -277,7 +316,7 @@ pub const WIDEST: f64 = 2.0;
 impl Drawn {
     /// The distance between points in an octant that decides how large they are drawn.
     fn gap_in(&self, octant: usize) -> f64 {
-        let gap = self.gap * self.thinned();
+        let gap = self.gaps[octant] * self.thinned();
         (if self.last >> octant & 1 == 1 { gap.min(self.widest * self.thinned()) } else { gap }) as f64
     }
 
@@ -410,12 +449,22 @@ pub fn table(nodes: &NodeMap<Drawn>, view: &View, flags: u32, air: u32, dense: f
 mod tests {
     use super::*;
     use crate::camera::{Camera, Preset};
-    use crate::octree::HierarchyEntry;
+    use crate::octree::{HierarchyEntry, RawPoint};
+    use crate::packed::Attrs;
     use crate::source::{open_path, synthetic, Progress};
     use glam::DVec2;
 
     fn one(tree: &Tree, info: &CloudInfo, view: &View, limits: &Limits, filter: &Filter) -> Selection {
-        select(&[Part { tree, info, bounds: Box::new(|_| None) }], view, limits, filter).remove(0)
+        select(&[Part { tree, info, known: Box::new(|_| None), dense: 1.0 }], view, limits, filter).remove(0)
+    }
+
+    /// Any description of a cloud, to be changed by the test.
+    fn some_info(name: &str) -> CloudInfo {
+        let path = std::env::temp_dir().join(name);
+        synthetic::write_las(&path, &synthetic::scene(1000)).unwrap();
+        let info = open_path(&path, &Progress::default()).unwrap().info().clone();
+        std::fs::remove_file(&path).unwrap();
+        info
     }
 
     #[test]
@@ -453,6 +502,65 @@ mod tests {
     }
 
     #[test]
+    fn nodes_with_more_points_than_promised_are_fine_enough_earlier() {
+        // a flat survey, four children for every node
+        let entry = HierarchyEntry { offset: 0, byte_size: 1, point_count: 50_000 };
+        let mut tree = Tree::default();
+        let mut level = vec![VoxelKey::ROOT];
+        for _ in 0..6 {
+            tree.extend(level.iter().map(|k| (*k, entry)));
+            level = level.iter().flat_map(|k| (0..4).map(|i| k.child(i))).collect();
+        }
+        let mut info = some_info("pcv_lod3.las");
+        info.root = Aabb::cube(DVec3::ZERO, 100.0);
+        info.bounds = Aabb::new(DVec3::ZERO, DVec3::new(100.0, 100.0, 1.0));
+        info.root_spacing = 100.0 / 128.0;
+        let mut cam = Camera::default();
+        cam.parallel = true;
+        cam.set_bounds(info.bounds);
+        cam.look(Preset::Plan, DVec2::new(1.0, 1.0), false);
+        let view = cam.view(DVec2::new(1000.0, 1000.0));
+        let limits = Limits { points: usize::MAX, held: usize::MAX, spacing: 1.0, thin: false };
+        let count = |dense: f64, read: bool| {
+            let known = move |k: &VoxelKey| read.then(|| Read { bounds: k.cube(&Aabb::cube(DVec3::ZERO, 100.0)), gaps: [100.0 / 128.0 / (1 << k.level) as f32 * 0.5; 8], parts: [15; 8] });
+            select(&[Part { tree: &tree, info: &info, known: Box::new(known), dense }], &view, &limits, &Filter::default())[0].nodes.len()
+        };
+        let promised = count(1.0, false);
+        assert!(promised > 60, "{promised}");
+        // with points twice as close, one level less is enough, whether that is known from other nodes or from these
+        for n in [count(0.5, false), count(1.0, true)] {
+            assert!(n < promised / 3 && n >= promised / 5, "{n} of {promised}");
+        }
+        // they are never taken for coarser than promised
+        assert_eq!(count(1.0, false), promised);
+        // where one octant is thin or empty, only that one gets finer nodes
+        let thin = |gap: f32, parts: u8| {
+            let known = move |k: &VoxelKey| {
+                let gaps = std::array::from_fn(|i| if i == 1 { gap } else { 1e-6 });
+                let parts = std::array::from_fn(|i| if i == 1 { parts } else { 15 });
+                (k.level == 0).then(|| Read { bounds: k.cube(&Aabb::cube(DVec3::ZERO, 100.0)), gaps, parts })
+            };
+            let part = Part { tree: &tree, info: &info, known: Box::new(known), dense: 1e-6 };
+            select(&[part], &view, &limits, &Filter::default()).remove(0).nodes
+        };
+        assert_eq!(thin(1e-6, 15), [VoxelKey::ROOT]);
+        assert_eq!(thin(0.7, 15), [VoxelKey::ROOT, VoxelKey::ROOT.child(1)]);
+        assert_eq!(thin(50.0, 15), [VoxelKey::ROOT, VoxelKey::ROOT.child(1)]);
+        // all of its points lie in one eighth of the octant, but there are finer nodes in others
+        assert_eq!(thin(1e-6, 1), [VoxelKey::ROOT, VoxelKey::ROOT.child(1)]);
+        // the same with real points: the scanner stood still in this octant, and its ground is only in finer nodes
+        let pile: Vec<RawPoint> = (0..3000)
+            .map(|i| DVec3::new((i % 15) as f64, (i / 15 % 15) as f64, (i / 225) as f64) * 0.03 + DVec3::new(55.0, 5.0, 0.5))
+            .map(|pos| RawPoint { pos, attrs: Attrs::default() })
+            .collect();
+        let root = DecodedNode::from_raw(VoxelKey::ROOT, &info.root, false, info.root_spacing, &pile);
+        assert!(root.gaps[1] < 0.05 && root.parts[1] == 1);
+        let known = |k: &VoxelKey| (k.level == 0).then(|| Read::new(&root));
+        let part = Part { tree: &tree, info: &info, known: Box::new(known), dense: 1e-6 };
+        assert!(select(&[part], &view, &limits, &Filter::default())[0].nodes.contains(&VoxelKey::ROOT.child(1)));
+    }
+
+    #[test]
     fn walks_through_nodes_without_points() {
         let mut tree = Tree::default();
         let deep = VoxelKey { level: 3, x: 3, y: 3, z: 0 };
@@ -464,10 +572,7 @@ mod tests {
         }
         let page = VoxelKey { level: 1, x: 1, y: 0, z: 0 };
         tree.insert(page, HierarchyEntry { offset: 0, byte_size: 9, point_count: HierarchyEntry::PAGE });
-        let path = std::env::temp_dir().join("pcv_lod2.las");
-        synthetic::write_las(&path, &synthetic::scene(1000)).unwrap();
-        let info = open_path(&path, &Progress::default()).unwrap().info().clone();
-        std::fs::remove_file(&path).unwrap();
+        let info = some_info("pcv_lod2.las");
         let mut cam = Camera::default();
         cam.set_bounds(info.bounds);
         cam.fit(DVec2::ONE, false);
@@ -492,7 +597,7 @@ mod tests {
         let mut cam = Camera::default();
         cam.set_bounds(info.bounds);
         cam.fit(DVec2::ONE, false);
-        let part = |info| Part { tree: &tree, info, bounds: Box::new(|_: &VoxelKey| None) };
+        let part = |info| Part { tree: &tree, info, known: Box::new(|_: &VoxelKey| None), dense: 1.0 };
         let filter = Filter::default();
         let limits = Limits { points: 60_000, held: usize::MAX, spacing: 0.1, thin: false };
         let s = select(&[part(info), part(&far)], &cam.view(DVec2::splat(900.0)), &limits, &filter);
@@ -518,7 +623,7 @@ mod tests {
                 CloudInfo { bounds: Aabb::new(at, at + DVec3::new(100.0, 100.0, 5.0)), root: Aabb::cube(at, 100.0), root_spacing: 0.8, ..info.clone() }
             })
             .collect();
-        let parts: Vec<Part> = tiles.iter().map(|info| Part { tree: &tree, info, bounds: Box::new(|_| None) }).collect();
+        let parts: Vec<Part> = tiles.iter().map(|info| Part { tree: &tree, info, known: Box::new(|_| None), dense: 1.0 }).collect();
         let mut cam = Camera::default();
         cam.set_bounds(Aabb::new(DVec3::ZERO, DVec3::new(4000.0, 4000.0, 5.0)));
         cam.look(Preset::Plan, DVec2::ONE, false);
@@ -661,7 +766,7 @@ mod tests {
         let view = cam.view(DVec2::splat(1000.0));
         // 0.004 m are a pixel at the distance of the camera
         let pixel = 1.0 / view.pixels_per_metre(cam.pose.distance);
-        let node = |gap: f64, filled: u8| Drawn { origin: DVec3::splat(-0.01), size: 0.02, gap: gap as f32, filled, aligned: true, ..Default::default() };
+        let node = |gap: f64, filled: u8| Drawn { origin: DVec3::splat(-0.01), size: 0.02, gap: gap as f32, gaps: [gap as f32; 8], filled, aligned: true, ..Default::default() };
         let root = VoxelKey::ROOT;
         let dense = |nodes: &NodeMap<Drawn>| {
             let order = table(nodes, &view, 0, air::NONE, 1.05, &mut Vec::new());
@@ -677,6 +782,11 @@ mod tests {
         nodes.insert(root.child(1), node(pixel * 0.9, 255));
         assert!(dense(&nodes));
         nodes.insert(root.child(1), node(pixel * 2.0, 1));
+        assert!(!dense(&nodes));
+        // dense on the whole, but thin in one octant
+        let mut gaps = [(pixel * 0.9) as f32; 8];
+        gaps[3] *= 3.0;
+        nodes.insert(root.child(1), Drawn { gaps, ..node(pixel * 0.9, 255) });
         assert!(!dense(&nodes));
         // points that are far apart where the cloud ends are no surface: dots are enough
         nodes.insert(root.child(1), Drawn { last: 1, widest: (pixel * 0.5) as f32, ..node(pixel * 2.0, 1) });

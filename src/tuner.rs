@@ -21,6 +21,8 @@ const STILL_HIGH: f64 = 200.0;
 const LEAST_STILL: f64 = 3e6;
 /// Without a clock on the card: a picture that takes more milliseconds has too many points to move smoothly.
 const SLOW: f64 = 40.0;
+/// With this distance between points, in pixels, a small cloud is drawn completely.
+pub const ALL: f64 = 0.2;
 /// Clouds with fewer points are always drawn completely, if the card can take it. On fast cards it is as many as they can
 /// draw in a movement.
 const SMALL: f64 = 12e6;
@@ -150,7 +152,7 @@ pub struct Amount {
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct Load {
     pub points: u64,
-    /// At least one of them comes from a web server.
+    /// At least one of them comes from a web server or a network drive.
     pub remote: bool,
     /// All of them are in memory anyway.
     pub in_memory: bool,
@@ -167,6 +169,10 @@ pub struct Tuner {
     pub measured: u32,
     /// The speed of dots has been measured, and is not only a guess from that of discs.
     dots_known: bool,
+    /// Milliseconds that the card needs after the points, to close gaps and for the light. Depends on the size of the window.
+    after: f64,
+    /// Milliseconds between two pictures of the screen.
+    period: f64,
     /// Distance between points in the next picture of a movement, in pixels.
     moving: f64,
     /// Without a clock: share of the points that can be drawn while the camera moves.
@@ -179,7 +185,7 @@ pub struct Tuner {
 impl Tuner {
     pub fn new(machine: Machine) -> Self {
         let pace = machine.pace();
-        Self { machine, pace, steady: pace.0, measured: 0, dots_known: false, moving: 1.0, quality: 1.0, was_slow: false, used: 1.0 }
+        Self { machine, pace, steady: pace.0, measured: 0, dots_known: false, after: 0.0, period: 1000.0 / 60.0, moving: 1.0, quality: 1.0, was_slow: false, used: 1.0 }
     }
 
     /// The card needed `ms` for a pass.
@@ -202,6 +208,8 @@ impl Tuner {
             self.pace.1 = (self.pace.1 * off.powf(speed * (1.0 - share))).clamp(self.pace.0 * 2.0, self.pace.0 * 12.0);
         } else {
             self.pace.1 = (self.pace.1 * off.powf(speed)).clamp(0.01, 5000.0);
+            // the card has become faster since dots were measured
+            self.pace.0 = self.pace.0.min(self.pace.1 / 2.0);
             if !self.dots_known {
                 self.pace.0 = self.pace.0.clamp(self.pace.1 / 12.0, self.pace.1 / 2.0);
             }
@@ -209,6 +217,28 @@ impl Tuner {
         if self.measured >= 6 && !(0.6..1.7).contains(&(self.pace.0 / self.steady)) {
             self.steady = self.pace.0;
         }
+    }
+
+    /// The card needed `ms` for what comes after the points.
+    pub fn learn_after(&mut self, ms: f64) {
+        self.after = if self.after == 0.0 { ms } else { self.after * 0.8 + ms * 0.2 };
+    }
+
+    /// The screen shows a new picture every `ms`.
+    pub fn follow_screen(&mut self, ms: f64) {
+        self.period = ms;
+    }
+
+    /// Milliseconds for the points of a picture in a movement. All of it has to be ready before the screen wants the next
+    /// one. On a very fast screen that would leave hardly any points, so there it is every second one.
+    fn room_to_move(&self, wish: f64) -> f64 {
+        let each = if self.period < 9.0 { 2.0 } else { 1.0 };
+        (self.period * each * 0.85 - self.after).clamp(3.0, wish)
+    }
+
+    /// Milliseconds that the card needs for a whole picture with this much work.
+    pub fn whole(&self, w: Work) -> f64 {
+        self.time(w) + self.after
     }
 
     /// The memory of the card is full although there should be room. Other programs use it as well.
@@ -238,10 +268,11 @@ impl Tuner {
                 let memory = settings.memory.min(self.machine.most_memory()) * 1048576.0;
                 return Amount { points: (settings.budget * 1e6) as usize, held: (memory / POINT_BYTES as f64 * 0.9) as usize, spacing: settings.spacing, memory: memory as usize };
             }
-            (Detail::Auto, Kind::Card) => 1.0,
-            (Detail::Auto, Kind::Shared) => 1.2,
-            (Detail::Highest, Kind::Card) => 0.6,
-            (Detail::Highest, Kind::Shared) => 0.8,
+            // A little more than one for every pixel, as they lie at random. Over a network it is not worth to wait for them.
+            (Detail::Auto, Kind::Card) => if load.remote { 1.0 } else { 0.7 },
+            (Detail::Auto, Kind::Shared) => 1.0,
+            (Detail::Highest, Kind::Card) => 0.4,
+            (Detail::Highest, Kind::Shared) => 0.6,
             (_, Kind::Software) => 2.0,
         };
         let room = self.machine.room() * self.used * if highest { 1.4 } else { 1.0 };
@@ -250,13 +281,13 @@ impl Tuner {
         // everything there is, if it is not much
         let small = SMALL.max(MOVING / self.steady * 1e6);
         let all = load.points as f64 <= small.min(points);
-        Amount { points: points as usize, held: held as usize, spacing: if all { spacing.min(0.35) } else { spacing }, memory: (room * kept) as usize }
+        Amount { points: points as usize, held: held as usize, spacing: if all { spacing.min(ALL) } else { spacing }, memory: (room * kept) as usize }
     }
 
     /// The distance between points for the next picture while the camera moves, if it is `rest` when nothing does. `last` is
     /// what the last picture had; `began` is true for the first one of a movement.
     pub fn moving_spacing(&mut self, settings: &Settings, rest: f64, last: Work, began: bool) -> f64 {
-        let target = if settings.detail == Detail::Highest { MOVING_HIGH } else { MOVING };
+        let target = if settings.detail == Detail::Highest { MOVING_HIGH } else { self.room_to_move(MOVING) };
         let most = rest.max(self.machine.coarsest());
         if self.measured == 0 {
             // only the time between pictures is known
@@ -427,7 +458,7 @@ mod tests {
         assert!(fast.points as f64 > first.points as f64 * 2.5, "{first:?} {fast:?}");
         // it also draws larger clouds completely
         assert!(t.amount(&s, &Load { points: 80_000_000, ..Default::default() }).spacing < 0.5);
-        assert!(Tuner::new(machine(Kind::Card, 48, 256)).amount(&s, &Load { points: 80_000_000, ..Default::default() }).spacing > 0.9);
+        assert!(Tuner::new(machine(Kind::Card, 48, 256)).amount(&s, &Load { points: 80_000_000, ..Default::default() }).spacing > 0.6);
     }
 
     #[test]

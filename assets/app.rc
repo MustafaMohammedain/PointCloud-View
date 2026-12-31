@@ -13,9 +13,11 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
+            VALUE "CompanyName", "Mustafa Mohammedain"
             VALUE "FileDescription", "PointCloud View"
             VALUE "FileVersion", "@VERSION@"
             VALUE "InternalName", "pointcloud-view"
+            VALUE "LegalCopyright", L"\x00A9 2026 Mustafa Mohammedain. GNU GPL 3.0 or later."
             VALUE "OriginalFilename", "PointCloud View.exe"
             VALUE "ProductName", "PointCloud View"
             VALUE "ProductVersion", "@VERSION@"

@@ -47,7 +47,14 @@ No Python, Conda, or extra runtime DLLs are needed.
 | **PCD** | `ascii`, `binary` and `binary_compressed`. |
 | **PTS, PTX, XYZ, TXT, CSV, ASC** | Columns are found by their names, or by their values. |
 
+**Large files that are not COPC** take a while, because all of their points are read before anything can be shown. The program says so and points to [COPC Converter](https://github.com/MustafaMohammedain/COPC-Converter), which turns LAS and LAZ into COPC. After that they open at once. The hint can be switched off (Advanced, "Suggest COPC").
+
 **Links:** COPC files, `.vpc` files and Potree 2.0 clouds open straight from `https://` or `s3://` addresses, signed S3 and Azure links included. Only the parts that you look at are downloaded. Other files have to be downloaded completely, and above 1 GB the program asks first.
+
+## Updates
+The **ⓘ** button at the top right opens the About window. **Check for updates** asks GitHub for the latest release. If there is a newer one, **Update now** downloads it, compares it with the checksum that GitHub shows, and puts it in the place of the old program. After the restart the open clouds come back as they were.
+
+The program doesn't do this by itself. With **Look for updates once a day** it asks GitHub once a day when it starts, and tells you if there is something new. Apart from that, it only goes online for links that you open.
 
 ## The window
 - **Left: what you do.** A rail with the tools. The settings and results of a tool open on a card right beside its button.
@@ -68,11 +75,11 @@ No Python, Conda, or extra runtime DLLs are needed.
 ## Detail
 | Setting | What it does |
 |---|---|
-| **Automatic** | A point for every pixel. The limits for points and memory follow from the graphics card, the memory of the computer, the number of points, and whether the data comes from a disk, from the web or is in memory anyway. |
+| **Automatic** | A point for every pixel. The limits for points and memory follow from the graphics card, the memory of the computer, the number of points, and whether the data comes from a disk, over a network or is in memory anyway. |
 | **Highest** | Finer than the screen, for pictures. Movement can be slower. |
 | **My own** | Your numbers under Advanced: points at once, finest spacing, memory. |
 
-The program measures how long the card needs. While the view moves, it draws as many points as the card can take without a jerk, but never so few that small things get lost. A still picture has a point for every pixel; if that takes long, it is made in steps and the window stays quick. The status at the bottom right says **Full detail**, or **Simplified** when some points had to be left out.
+The program measures how long the card needs. While the view moves, it draws as many points as the card can take without a jerk, but never so few that small things get lost. A still picture has a point for every pixel; if that takes long, it is made in steps and the window stays quick. Pictures follow the beat of the screen. The status at the bottom right says **Full detail**, or **Simplified** when some points had to be left out.
 
 There are no fixed limits: points, memory, reading threads (all processors but one, at a lower priority than the window), the ends of the sliders and the size of saved pictures follow from the computer. Only a web server never gets more than 32 requests at a time.
 
@@ -118,6 +125,8 @@ There are no fixed limits: points, memory, reading threads (all processors but o
 - Settings, the list of recent scenes and their pictures are in `%APPDATA%\PointCloudView`.
 
 ## License and warranty
+
+Copyright © 2026 Mustafa Mohammedain
 
 PointCloud View is free software licensed under the **GNU General Public License v3.0 or later** —
 see [LICENSE](LICENSE).

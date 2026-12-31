@@ -1,13 +1,13 @@
 [package]
 name = "pointcloud-view"
-version = "0.4.2"
+version = "0.4.6"
 edition = "2021"
 description = "PointCloud View - desktop viewer for point clouds (COPC, Potree 2.0, LAS, LAZ, E57, PLY, PCD and text)"
 license = "GPL-3.0-or-later"
 
 [dependencies]
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "wgpu"] }
-laz = "0.9"
+laz = { version = "0.9.3", path = "vendor/laz" }
 rayon = "1.10"
 glam = "0.29"
 bytemuck = { version = "1.21", features = ["derive"] }
@@ -16,6 +16,7 @@ anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 brotli = { version = "9", default-features = false, features = ["std"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [profile.dev.package.laz]

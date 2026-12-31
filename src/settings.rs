@@ -32,7 +32,7 @@ pub enum Detail {
 }
 
 /// Files of older versions have no number.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -74,8 +74,14 @@ pub struct Settings {
     /// Fewer points while the camera moves, if the graphics card can't keep up.
     pub smooth: bool,
     pub full_density: bool,
+    /// Tells about COPC when a file has to be read completely and that takes a while.
+    pub suggest_copc: bool,
     pub window: Option<[f32; 2]>,
     pub maximized: bool,
+    /// Ask once a day whether there is a newer version.
+    pub look_for_updates: bool,
+    /// The day of the last question, see `update.rs`.
+    pub looked_on: u64,
 }
 
 impl Default for Settings {
@@ -106,8 +112,11 @@ impl Default for Settings {
             memory: 2048.0,
             smooth: true,
             full_density: true,
+            suggest_copc: true,
             window: None,
-            maximized: false,
+            maximized: true,
+            look_for_updates: false,
+            looked_on: 0,
         }
     }
 }
@@ -125,11 +134,15 @@ impl Settings {
         // one bad value doesn't cost the others
         let mut s = Self::from_parts(text);
         let d = Self::default();
-        if s.version < VERSION {
+        if s.version < 4 {
             // Small points were the way around large ones in the air. Those are gone.
             (s.fill, s.adaptive, s.backdrop) = (d.fill, d.adaptive, d.backdrop);
-            s.version = VERSION;
         }
+        if s.version < 5 {
+            // Until then the first start was in a small window, which was remembered as if it had been chosen.
+            s.maximized = true;
+        }
+        s.version = VERSION;
         let within = |v: &mut f64, lo: f64, hi: f64, or: f64| *v = if v.is_finite() { v.clamp(lo, hi) } else { or };
         within(&mut s.fill, 0.3, 3.0, d.fill);
         within(&mut s.size, 1.0, 12.0, d.size);
@@ -138,7 +151,7 @@ impl Settings {
         within(&mut s.contour_interval, 0.0, 1000.0, d.contour_interval);
         // what is too much for this computer is only known once its card is, see `tuner.rs`
         within(&mut s.budget, 0.5, 1e5, d.budget);
-        within(&mut s.spacing, 0.5, 6.0, d.spacing);
+        within(&mut s.spacing, 0.3, 6.0, d.spacing);
         within(&mut s.memory, 256.0, 4e6, d.memory);
         s.steps = s.steps.min(64);
         s.window = s.window.filter(|w| w.iter().all(|v| v.is_finite() && (400.0..=10_000.0).contains(v)));
@@ -258,5 +271,17 @@ mod tests {
         assert_eq!((s.fill, s.ramp, s.budget, s.detail), (0.5, Ramp::Turbo, 60.0, Detail::Auto));
         s.fill = 0.4;
         assert_eq!(Settings::parse(&serde_json::to_string(&s).unwrap()).fill, 0.4);
+        // what was chosen in version 4 stays
+        assert_eq!(Settings::parse(r#"{"version":4,"fill":0.3}"#).fill, 0.3);
+    }
+
+    #[test]
+    fn the_window_fills_the_screen_until_another_size_is_chosen() {
+        assert!(Settings::parse("").maximized);
+        let mut s = Settings::parse(r#"{"version":4,"maximized":false,"window":[1440.0,880.0]}"#);
+        assert!(s.maximized);
+        s.maximized = false;
+        let again = Settings::parse(&serde_json::to_string(&s).unwrap());
+        assert_eq!((again.maximized, again.window), (false, Some([1440.0, 880.0])));
     }
 }

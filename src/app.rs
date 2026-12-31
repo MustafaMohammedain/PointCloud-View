@@ -20,7 +20,7 @@ use crate::octree::Aabb;
 use crate::renderer::{Copied, Renderer, Report};
 use crate::resume::Left;
 use crate::settings::{self, Detail, Scene, Settings};
-use crate::source::cost::Cost;
+use crate::source::cost::{Cost, Slow};
 use crate::source::location::Location;
 use crate::source::many::Tile;
 use crate::source::{self, PointSource, Progress};
@@ -30,8 +30,11 @@ use crate::theme::{self, light, medium, regular, semibold, stroke, Palette};
 use crate::tools::{Measurement, Shape};
 use crate::tuner::{Machine, Tuner};
 use crate::widgets::{self, Button, Kind};
+use crate::update::{self, Updater};
 use crate::world::{Status, Tool, World};
-use crate::{panels, picture, preview, profile_view, system, text, view3d};
+use crate::{about, panels, picture, preview, profile_view, system, text, view3d};
+
+pub const NAME: &str = "PointCloud View";
 
 /// What a part of the window wants from the whole.
 pub enum Wish {
@@ -43,11 +46,13 @@ pub enum Wish {
     Back,
     CloseScene,
     Forget(usize),
+    About,
 }
 
 pub enum ToastAction {
     RestoreNote(u32, usize, Box<Note>),
     RestoreMeasurements(Vec<Measurement>),
+    About,
 }
 
 #[derive(Copy, Clone, PartialEq)]
@@ -69,10 +74,13 @@ pub struct Speed {
     last: Option<Instant>,
     times: Vec<f32>,
     fresh: Option<Instant>,
+    /// When the last picture was ready, it was clear already that another one has to follow. Without that, the time until
+    /// the next one is only the time until something happens, for example until a node has been read.
+    goes_on: bool,
 }
 
 impl Speed {
-    /// `follows` is true if this picture was asked for right after the last one, and not by an event some time later.
+    /// `follows` is true if this picture belongs to the same movement as the last one.
     fn frame(&mut self, follows: bool) {
         let now = Instant::now();
         if let Some(d) = self.last.map(|l| now - l).filter(|_| follows) {
@@ -97,6 +105,113 @@ impl Speed {
     }
 }
 
+/// Keeps the beat of the screen.
+///
+/// Without it, pictures are made until the graphics driver has no room for another one, and then it makes the program wait.
+/// Some drivers let it wait for several pictures and take the next ones all at once: on average there are 60 per second, but
+/// they come in threes, and a movement is as jerky as with 20.
+struct Beat {
+    /// Start of the last picture.
+    last: Option<Instant>,
+    /// Refreshes of the screen that each picture gets.
+    each: u32,
+    /// Pictures that needed longer than that lately. The older they are, the less they count.
+    late: f64,
+    /// Pictures in a row that would have been ready one refresh earlier.
+    early: u32,
+}
+
+impl Default for Beat {
+    fn default() -> Self {
+        Self { last: None, each: 1, late: 0.0, early: 0 }
+    }
+}
+
+impl Beat {
+    /// To be called before a picture is made. `busy` is how long the card needs for one, and `follows` tells whether this
+    /// one follows the last one directly. Returns the time between two pictures of the screen.
+    fn wait(&mut self, busy: Duration, follows: bool) -> Option<Duration> {
+        let refresh = system::next_refresh();
+        if let Some((last, (next, period))) = self.last.zip(refresh) {
+            let since = last.elapsed();
+            // the program has its own work with a picture, and on a fast screen that can be more than the card has
+            let need = if follows { busy.max(since) } else { busy };
+            self.adapt(need.as_secs_f64() / period.as_secs_f64());
+            std::thread::sleep(Self::pause(since, next, period, self.each));
+        }
+        self.last = Some(Instant::now());
+        refresh.map(|r| r.1)
+    }
+
+    /// Chooses how many refreshes a picture gets, if the last one needed `need` of them.
+    ///
+    /// All of them get the same number. At 165 Hz, one that takes 12 ms, then one of 18 ms and one of 12 ms again looks worse
+    /// than if each took 18 ms. So it changes only if it has to, and goes back only if there is time to spare for a while.
+    fn adapt(&mut self, need: f64) {
+        const MOST: u32 = 4;
+        const CALM: u32 = 60;
+        // a little has to be left, or the picture misses the refresh
+        let wanted = ((need / 0.95).ceil().max(1.0) as u32).min(MOST);
+        self.late = self.late * 0.9 + (wanted > self.each) as u32 as f64;
+        if self.late > 1.5 {
+            (self.each, self.late, self.early) = (wanted.max(self.each + 1).min(MOST), 0.0, 0);
+        }
+        self.early = if need < (self.each - 1) as f64 * 0.8 { self.early + 1 } else { 0 };
+        if self.early >= CALM {
+            (self.each, self.late, self.early) = (self.each - 1, 0.0, 0);
+        }
+    }
+
+    /// How long to wait, if the last picture was begun this time ago and each gets this many refreshes.
+    fn pause(since: Duration, next: Duration, period: Duration, each: u32) -> Duration {
+        let least = period.mul_f64(each as f64 - 0.5);
+        if since >= least {
+            return Duration::ZERO;
+        }
+        let mut pause = next;
+        while since + pause < least {
+            pause += period;
+        }
+        pause
+    }
+}
+
+/// How fast nodes come from the drive or the server.
+#[derive(Default)]
+pub struct Loading {
+    /// Since when some are missing.
+    began: Option<Instant>,
+    /// What had been read before that.
+    before: (usize, u64),
+    /// Seconds, nodes and bytes, now or the last time that nodes were missing.
+    last: Option<(f64, usize, u64)>,
+}
+
+impl Loading {
+    /// A few nodes, such as those for a pick, say nothing about the speed.
+    const ENOUGH: usize = 8;
+
+    fn frame(&mut self, missing: bool, nodes: usize, bytes: u64) {
+        if missing || self.began.is_some() {
+            let since = *self.began.get_or_insert_with(Instant::now);
+            // clouds that were removed take their numbers with them
+            let new = nodes.saturating_sub(self.before.0);
+            if new >= Self::ENOUGH {
+                self.last = Some((since.elapsed().as_secs_f64(), new, bytes.saturating_sub(self.before.1)));
+            }
+        }
+        if !missing {
+            self.began = None;
+            self.before = (nodes, bytes);
+        }
+    }
+
+    /// Nodes and bytes per second.
+    pub fn rate(&self) -> Option<(f64, f64)> {
+        self.last.map(|(s, n, b)| (n as f64 / s.max(0.001), b as f64 / s.max(0.001)))
+    }
+}
+
 /// What all parts of the window share.
 pub struct Shell {
     pub settings: Settings,
@@ -115,6 +230,7 @@ pub struct Shell {
     pub place: String,
     pub focus_place: bool,
     pub speed: Speed,
+    pub loading: Loading,
     /// Name of the graphics card and how it is used.
     pub graphics: (String, String),
     pub wishes: Vec<Wish>,
@@ -180,12 +296,15 @@ pub fn open_menu(ui: &mut Ui, p: &Palette, button: Button, tip: &str) -> Option<
 
 enum Dialog {
     Keys,
+    About,
     /// The address of a cloud. True if it takes the place of the scene.
     Link(bool),
     /// Clouds were dropped onto an open scene.
     Dropped(Scene),
     /// Clouds would have to be read completely, and that is a lot.
     Costly(Box<Cost>),
+    /// A file has to be read completely, which happens meanwhile. Converted to COPC, it would be open already.
+    Slow(Box<Slow>),
     /// A cloud could not be opened.
     Problem { title: String, text: String },
     /// The window is closing, but the notes could not be saved.
@@ -207,7 +326,32 @@ enum Step {
     Found(usize),
     /// It would take a lot to read them. The thread waits for an answer.
     Ask(Box<Cost>, Sender<Answer>),
+    /// They are being read, but that takes a while.
+    Slow(Box<Slow>),
     Cloud(Address, Box<Result<Opened, String>>, Duration),
+}
+
+/// The program that turns LAS and LAZ files into COPC.
+const CONVERTER: &str = "https://github.com/MustafaMohammedain/COPC-Converter#get-started";
+
+/// Title and text about files that take long to open.
+fn slow(s: &Slow) -> (String, String) {
+    let one = s.files == 1;
+    let what = if one { s.name.clone() } else { format!("{} files", text::grouped(s.files as u64)) };
+    let points = text::count(s.points);
+    let title = if one { "This file could open at once" } else { "These files could open at once" };
+    let (it, has, its) = if one { ("it", "has", "its") } else { ("they", "have", "their") };
+    let first = format!("{what} {has} about {points} points. All of them have to be read before anything can be shown, every time. That is being done now.");
+    let memory = match s.points > s.room {
+        true => format!(" The free memory of this computer has room for about {}, so only some of the points will be shown.", text::count(s.room)),
+        false => String::new(),
+    };
+    let how = if s.las {
+        format!("Converted once to COPC, {it} would open at once with all of {its} points, whatever the size. COPC Converter does that. It is free, and the original stays as it is.")
+    } else {
+        format!("Clouds in the COPC format open at once, whatever the size. If you can save {} as LAS or LAZ, COPC Converter makes a COPC file of {}. It is free.", if one { "this one" } else { "these" }, if one { "it" } else { "them" })
+    };
+    (title.into(), format!("{first}{memory}\n\n{how}"))
 }
 
 /// Title and text of the question before a lot is read.
@@ -298,6 +442,12 @@ pub struct App {
     writing: Option<Receiver<Result<PathBuf, String>>>,
     saved: Settings,
     save_at: Option<Instant>,
+    beat: Beat,
+    updater: Updater,
+    /// The new version starts as soon as this one has ended.
+    restart: bool,
+    /// COPC has been suggested since the program was started.
+    suggested: bool,
     /// The window filled the screen when the program was closed. On Windows it can only be enlarged once it is visible.
     maximize: bool,
     complaints: Arc<Mutex<Complaints>>,
@@ -314,8 +464,9 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext, settings: Settings, first: Scene) -> Self {
+    pub fn new(cc: &eframe::CreationContext, settings: Settings, first: Scene, again: bool) -> Self {
         cc.egui_ctx.set_fonts(theme::fonts());
+        system::keep_on_screen(NAME);
         let maximize = settings.maximized;
         theme::apply(&cc.egui_ctx, settings.theme);
         let complaints = Arc::new(Mutex::new(Complaints::default()));
@@ -363,6 +514,7 @@ impl App {
                 place: String::new(),
                 focus_place: false,
                 speed: Speed::default(),
+                loading: Loading::default(),
                 graphics: card,
                 wishes: Vec::new(),
                 more_colour: false,
@@ -390,6 +542,10 @@ impl App {
             saved: settings,
             maximize,
             save_at: None,
+            beat: Beat::default(),
+            updater: Updater::new(update::Place::default()),
+            restart: false,
+            suggested: again,
             complaints,
             report,
             snapshot: None,
@@ -399,7 +555,15 @@ impl App {
             fit_new: false,
         };
         if !first.is_empty() {
+            let left = again.then(|| Left::load(&first)).flatten();
             app.open(&cc.egui_ctx, first, true);
+            if let Some(o) = &mut app.opening {
+                o.left = left;
+            }
+        }
+        if app.shell.settings.look_for_updates && app.shell.settings.looked_on != update::today() {
+            app.shell.settings.looked_on = update::today();
+            app.updater.look(&cc.egui_ctx, true);
         }
         app
     }
@@ -417,6 +581,7 @@ impl App {
         let (name, total, remote) = (first.name(), all.len(), all.iter().any(Location::is_url));
         let (send, steps) = channel();
         let (tell, repaint) = (progress.clone(), ctx.clone());
+        let hint = self.shell.settings.suggest_copc;
         let work = move || {
             const BROKEN: &str = "The file is damaged in a way that this program can't handle.";
             let mut queue: Vec<Address> = Vec::new();
@@ -436,13 +601,15 @@ impl App {
             let _ = send.send(Step::Found(queue.len()));
             let cancelled = |a: &Address| drop(send.send(Step::Cloud(a.clone(), Box::new(Err("Cancelled".into())), Duration::ZERO)));
             let threads = if remote { 16 } else { system::cores() };
-            let (mut whole, cost) = match source::cost::of(&tiles, system::memory().1, threads, &tell) {
+            let known = source::memory::wait_for_room(&tell).and_then(|_| source::cost::of(&tiles, system::memory().1, threads, &tell));
+            let (mut whole, cost) = match known {
                 Ok(c) => c,
                 Err(_) => {
                     queue.first().map(cancelled);
                     return repaint.request_repaint();
                 }
             };
+            let asked = cost.is_some();
             if let Some(cost) = cost {
                 let (thin, part) = (cost.thin, cost.part.clone());
                 let (say, answer) = channel();
@@ -460,6 +627,13 @@ impl App {
                         queue.first().map(cancelled);
                         return repaint.request_repaint();
                     }
+                }
+            }
+            if hint {
+                // the points that are left out were asked for already
+                if let Some(s) = source::cost::slow(&tiles, &whole, system::memory().1, system::cores()).filter(|_| !asked) {
+                    let _ = send.send(Step::Slow(Box::new(s)));
+                    repaint.request_repaint();
                 }
             }
             tell.start("Opening", 0);
@@ -533,6 +707,12 @@ impl App {
                 Ok(Step::Ask(cost, answer)) => {
                     o.ask = Some(answer);
                     self.dialog = Some(Dialog::Costly(cost));
+                }
+                Ok(Step::Slow(s)) => {
+                    // once is enough, unless it is about points that are missing
+                    if !std::mem::replace(&mut self.suggested, true) || s.points > s.room {
+                        self.dialog = Some(Dialog::Slow(s));
+                    }
                 }
                 Ok(Step::Cloud(address, result, time)) => {
                     o.done += 1;
@@ -990,8 +1170,13 @@ impl App {
     }
 
     fn act(&mut self, a: ToastAction) {
+        if matches!(a, ToastAction::About) {
+            self.dialog = Some(Dialog::About);
+            return;
+        }
         let Some(world) = &mut self.world else { return };
         match a {
+            ToastAction::About => {}
             ToastAction::RestoreNote(layer, at, n) => {
                 let id = n.id.clone();
                 if let Some(l) = world.layer_mut(layer) {
@@ -1020,6 +1205,7 @@ impl App {
                 Wish::Remove(id) => self.remove(id, frame),
                 Wish::Back => self.home = false,
                 Wish::CloseScene => drop(self.close_scene(frame)),
+                Wish::About => self.dialog = Some(Dialog::About),
                 Wish::Forget(i) => {
                     if i < self.recent.len() {
                         self.recent.remove(i);
@@ -1066,6 +1252,14 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     let icon = |ui: &mut Ui, icon, on, tip: &str| widgets::icon_button(ui, &p, icon, 34.0, on, tip).clicked();
+                    let news = self.updater.has_news();
+                    let info = widgets::icon_button(ui, &p, Icon::Info, 34.0, false, if news { "There is a new version" } else { "About PointCloud View, and updates" });
+                    if news {
+                        ui.painter().circle_filled(info.rect.right_top() + vec2(-9.0, 9.0), 3.5, p.red);
+                    }
+                    if info.clicked() {
+                        self.dialog = Some(Dialog::About);
+                    }
                     if icon(ui, Icon::Help, false, "Keys and mouse (F1)") {
                         self.dialog = Some(Dialog::Keys);
                     }
@@ -1248,6 +1442,7 @@ impl App {
         let mut close = false;
         let mut open: Option<(Scene, bool)> = None;
         let mut answer: Option<Answer> = None;
+        let mut converter = false;
         match dialog {
             Dialog::Keys => {
                 let r = modal.show(ctx, |ui| {
@@ -1268,14 +1463,27 @@ impl App {
                         }
                     });
                     ui.add_space(10.0);
-                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        close = Button::new("Close").height(34.0).show(ui, &p).clicked();
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.label(egui::RichText::new(format!("PointCloud View {}", env!("CARGO_PKG_VERSION"))).font(regular(11.8)).color(p.faint));
-                        });
-                    });
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| close = Button::new("Close").height(34.0).show(ui, &p).clicked());
                 });
                 close |= r.should_close();
+            }
+            Dialog::About => {
+                let r = modal.show(ctx, |ui| {
+                    ui.set_width(610.0f32.min(ctx.screen_rect().width() - 90.0));
+                    about::show(ui, &p, &self.updater, &mut self.shell.settings)
+                });
+                close |= r.should_close();
+                match r.inner {
+                    Some(about::Act::Look) => self.updater.look(ctx, false),
+                    Some(about::Act::Install) => self.updater.install(ctx),
+                    Some(about::Act::Restart) => {
+                        self.restart = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    Some(about::Act::Page(url)) => ctx.open_url(egui::OpenUrl::new_tab(url)),
+                    Some(about::Act::Close) => close = true,
+                    None => {}
+                }
             }
             Dialog::Link(replace) => {
                 let r = modal.show(ctx, |ui| {
@@ -1355,6 +1563,7 @@ impl App {
                             }
                         }
                         close = Button::new("Cancel").kind(Kind::Ghost).height(34.0).show(ui, &p).clicked();
+                        ui.with_layout(Layout::left_to_right(Align::Min), |ui| converter = Button::new("Get COPC Converter").icon(Icon::Link).kind(Kind::Ghost).height(34.0).show(ui, &p).clicked());
                     });
                 });
                 close |= r.should_close();
@@ -1368,6 +1577,26 @@ impl App {
                     }
                     close = true;
                 }
+            }
+            Dialog::Slow(s) => {
+                let r = modal.show(ctx, |ui| {
+                    ui.set_width(540.0f32.min(ctx.screen_rect().width() - 90.0));
+                    let (t, text) = slow(s);
+                    title(ui, &t);
+                    body(ui, &text);
+                    ui.add_space(14.0);
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        converter = Button::new("Get COPC Converter").icon(Icon::Link).kind(Kind::Primary).height(34.0).show(ui, &p).clicked();
+                        close = Button::new("Go on").height(34.0).show(ui, &p).clicked();
+                        ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+                            if Button::new("Don't show again").kind(Kind::Ghost).height(34.0).show(ui, &p).on_hover_text("It can be switched on again under Advanced").clicked() {
+                                self.shell.settings.suggest_copc = false;
+                                close = true;
+                            }
+                        });
+                    });
+                });
+                close |= r.should_close() || converter;
             }
             Dialog::Problem { title: t, text } => {
                 let r = modal.show(ctx, |ui| {
@@ -1406,6 +1635,9 @@ impl App {
                 });
             }
         }
+        if converter {
+            ctx.open_url(egui::OpenUrl::new_tab(CONVERTER));
+        }
         if close {
             self.dialog = None;
         }
@@ -1435,8 +1667,9 @@ impl App {
         }
         {
             let mut r = self.report.lock().unwrap_or_else(|e| e.into_inner());
-            for (work, ms) in r.times.drain(..) {
-                self.shell.tuner.learn(work, ms);
+            for t in r.times.drain(..) {
+                self.shell.tuner.learn(t.work, t.points);
+                t.after.into_iter().for_each(|ms| self.shell.tuner.learn_after(ms));
             }
         }
         let list = std::mem::take(&mut *self.complaints.lock().unwrap_or_else(|e| e.into_inner()));
@@ -1463,6 +1696,7 @@ impl App {
             lost |= !l.notes.is_saved();
         }
         if lost {
+            self.restart = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.dialog = Some(Dialog::Unsaved);
         }
@@ -1573,7 +1807,17 @@ fn stat(ui: &mut Ui, p: &Palette, value: &str, name: &str, first: bool, room: f3
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        self.shell.speed.frame(ctx.requested_repaint_last_pass());
+        let busy = self.world.as_ref().filter(|_| !self.home).map_or(0.0, |w| w.busy(&self.shell.tuner));
+        // while more and more points are added to a picture at rest, its parts say nothing about the speed
+        let moves = self.home || self.world.as_ref().is_none_or(|w| w.is_moving());
+        let follows = self.shell.speed.goes_on;
+        if let Some(period) = self.beat.wait(Duration::from_secs_f64(busy / 1000.0), follows && moves) {
+            self.shell.tuner.follow_screen(period.as_secs_f64() * 1000.0);
+        }
+        self.shell.speed.frame(follows && moves);
+        if let Some(w) = &mut self.world {
+            w.follows = follows;
+        }
         if std::mem::take(&mut self.maximize) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         }
@@ -1584,6 +1828,9 @@ impl eframe::App for App {
         self.keys(ctx, frame);
         self.listen_to_card(ctx);
         self.previews(ctx, frame);
+        if let Some(new) = self.updater.tick() {
+            self.shell.offer(format!("Version {new} of PointCloud View is available."), "Show", ToastAction::About);
+        }
         let s = &self.shell.settings;
         let wanted = (s.ramp, s.reverse, s.steps);
         if wanted != self.shell.table_of {
@@ -1592,6 +1839,8 @@ impl eframe::App for App {
         }
         if let Some(w) = &mut self.world {
             w.tick(ctx, &mut self.shell);
+            let (nodes, bytes) = w.arrived();
+            self.shell.loading.frame(w.status == Status::Loading, nodes, bytes);
         }
 
         let p = self.shell.p;
@@ -1674,15 +1923,18 @@ impl eframe::App for App {
         let title = match self.world.as_ref().filter(|_| shown).map(|w| w.layers.as_slice()) {
             Some([one]) => format!("{} – PointCloud View", one.name()),
             Some([first, rest @ ..]) => format!("{} and {} more – PointCloud View", first.name(), rest.len()),
-            _ => "PointCloud View".to_string(),
+            _ => NAME.to_string(),
         };
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;
         }
+        self.shell.speed.goes_on = ctx.has_requested_repaint();
     }
 
     fn on_exit(&mut self) {
+        source::memory::ENDING.store(true, Ordering::Relaxed);
+        system::hide_windows();
         self.world.iter_mut().flat_map(|w| &mut w.layers).for_each(|l| l.notes.save_now());
         if let Some(w) = self.world.as_ref().filter(|_| self.recent.contains(&self.listed)) {
             Left::of(w).store(&self.listed);
@@ -1692,5 +1944,51 @@ impl eframe::App for App {
             let _ = w.recv_timeout(Duration::from_secs(20));
         }
         self.shell.settings.save();
+        if self.restart {
+            // the address of a private link is not shown to other programs
+            let open = if self.world.is_some() && !self.listed.iter().any(Location::has_query) { self.listed.as_slice() } else { &[] };
+            update::start_again(&open.iter().map(|l| l.to_string()).collect::<Vec<_>>());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_come_with_the_beat_of_the_screen() {
+        const PERIOD: f64 = 10.0;
+        let ms = |v: f64| Duration::from_secs_f64(v / 1000.0);
+        // times between pictures. The program needs `own` ms for each and the card `busy` ms.
+        let gaps = |own: &dyn Fn(usize) -> f64, busy: &dyn Fn(usize) -> f64| {
+            let (mut beat, mut now, mut last, mut all) = (Beat::default(), 3.0f64, None, Vec::new());
+            for i in 0..400 {
+                let since = last.map_or(100.0, |l| now - l);
+                beat.adapt(if last.is_some() { f64::max(busy(i), since) } else { busy(i) } / PERIOD);
+                let next = PERIOD - now % PERIOD;
+                now += Beat::pause(ms(since), ms(next), ms(PERIOD), beat.each).as_secs_f64() * 1000.0;
+                all.extend(last.map(|l| now - l));
+                last = Some(now);
+                now += own(i);
+            }
+            all
+        };
+        let even = |all: &[f64], gap: f64| all[20..].iter().all(|g| (g - gap).abs() < 0.01);
+        for (own, busy, gap) in [(0.5, 2.0, 10.0), (4.0, 9.0, 10.0), (1.0, 14.0, 20.0), (3.0, 25.0, 30.0), (12.0, 1.0, 20.0)] {
+            let all = gaps(&|_| own, &|_| busy);
+            assert!(even(&all, gap), "{own} {busy}: {all:?}");
+        }
+        // right at the border between one refresh and two, or with a picture now and then that takes the program longer,
+        // all get the same time
+        assert!(even(&gaps(&|_| 1.0, &|i| if i % 3 == 0 { 9.8 } else { 9.2 }), 20.0));
+        assert!(even(&gaps(&|i| if i % 4 == 0 { 12.0 } else { 3.0 }, &|_| 2.0), 20.0));
+        // a single late one changes nothing, and when it is quick again for a while, so are the pictures
+        assert!(even(&gaps(&|i| if i == 200 { 14.0 } else { 3.0 }, &|_| 2.0)[..180], 10.0));
+        let once = gaps(&|i| if i == 200 { 14.0 } else { 3.0 }, &|_| 2.0);
+        assert_eq!(once[20..].iter().filter(|g| **g > 10.1).count(), 1);
+        assert!(even(&gaps(&|_| 1.0, &|i| if i < 100 { 15.0 } else { 5.0 })[200..], 10.0));
+        // where the program itself is very slow, it doesn't wait on top of that
+        assert!(gaps(&|_| 57.0, &|_| 5.0)[1..].iter().all(|g| *g < 57.1));
     }
 }

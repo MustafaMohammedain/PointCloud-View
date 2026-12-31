@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about;
 mod air;
 mod app;
 mod camera;
@@ -28,6 +29,7 @@ mod text;
 mod theme;
 mod tools;
 mod tuner;
+mod update;
 mod view3d;
 mod widgets;
 mod world;
@@ -43,6 +45,9 @@ use eframe::egui_wgpu::{wgpu, WgpuSetup, WgpuSetupCreateNew};
 use octree::VoxelKey;
 use settings::Settings;
 use source::location::Location;
+
+/// The first argument after an update: the clouds that follow were open before and come back as they were.
+const AGAIN: &str = "--again";
 
 /// Set when the connection to the graphics card is gone. Often the library then ends the program at once.
 static CARD_LOST: AtomicBool = AtomicBool::new(false);
@@ -131,7 +136,8 @@ fn graphics() -> eframe::egui_wgpu::WgpuConfiguration {
                 max_buffer_size: adapter.limits().max_buffer_size.min(2 << 30).max(wgpu::Limits::default().max_buffer_size),
                 ..Default::default()
             },
-            memory_hints: wgpu::MemoryHints::Performance,
+            // In blocks of this size. The usual ones have up to 512 MB, and the last one of each kind is mostly empty.
+            memory_hints: wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (16 << 20)..(64 << 20) },
         }),
         ..Default::default()
     };
@@ -156,6 +162,7 @@ fn main() -> Result<()> {
         _ => {}
     }
     watch_for_crashes();
+    update::clean_up();
     // files that are read as a whole take all processors, but not from the window
     let _ = rayon::ThreadPoolBuilder::new().num_threads(system::cores()).start_handler(|_| system::give_way()).build_global();
 
@@ -164,7 +171,7 @@ fn main() -> Result<()> {
     let [w, h] = settings.window.map_or([1440.0, 880.0], |[w, h]| [w.max(LEAST[0]), h.max(LEAST[1])]);
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("PointCloud View")
+            .with_title(app::NAME)
             .with_inner_size([w, h])
             .with_min_inner_size(LEAST)
             .with_drag_and_drop(true)
@@ -173,8 +180,9 @@ fn main() -> Result<()> {
         wgpu_options: graphics(),
         ..Default::default()
     };
-    let first = args.iter().map(|a| Location::parse(a)).collect();
-    let run = eframe::run_native("PointCloud View", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, first)))));
+    let again = args.first().is_some_and(|a| a == AGAIN);
+    let first = args.iter().skip(again as usize).map(|a| Location::parse(a)).collect();
+    let run = eframe::run_native(app::NAME, options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, first, again)))));
     run.map_err(|e| {
         show_error(&format!("PointCloud View could not start.\n\n{e}\n\nIt needs a graphics card with a Vulkan driver. The current drivers from NVIDIA, AMD and Intel contain it. In a remote desktop session it can be missing."));
         anyhow!("{e}")

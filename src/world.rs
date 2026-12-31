@@ -156,6 +156,8 @@ pub struct World {
     pub status: Status,
     /// What the last picture was made of.
     last_work: Work,
+    /// This picture follows the last one directly, see `app::Speed`.
+    pub follows: bool,
 
     pub hover: Option<Hit>,
     /// The point that was clicked with the right button.
@@ -243,6 +245,7 @@ impl World {
             amount: Amount::default(),
             status: Status::Loading,
             last_work: Work::default(),
+            follows: false,
             hover: None,
             menu: None,
             hovered_at: None,
@@ -419,10 +422,20 @@ impl World {
         self.visible().map(|l| l.drawn_points).sum()
     }
 
+    /// The camera looks past all clouds that are shown.
+    pub fn is_out_of_sight(&self) -> bool {
+        self.view.is_some() && self.visible().next().is_some() && self.visible().all(|l| l.selection.nodes.is_empty() && l.selection.pages.is_empty())
+    }
+
+    /// Nodes and bytes that were read so far, for all clouds.
+    pub fn arrived(&self) -> (usize, u64) {
+        self.layers.iter().fold((0, 0), |(n, b), l| (n + l.stream.arrived, b + l.source.bytes_read()))
+    }
+
     pub fn load(&self) -> Load {
         Load {
             points: self.visible().map(|l| l.source.info().point_count).sum(),
-            remote: self.layers.iter().any(|l| l.source.info().location.is_url()),
+            remote: self.layers.iter().any(|l| l.is_far),
             in_memory: self.layers.iter().all(|l| l.source.in_memory()),
         }
     }
@@ -489,6 +502,11 @@ impl World {
         self.colours.angle = s.angle;
     }
 
+    /// Milliseconds that the card needs for each of the pictures that are made now.
+    pub fn busy(&self, tuner: &Tuner) -> f64 {
+        if self.is_moving() { tuner.whole(self.last_work) } else { 0.0 }
+    }
+
     pub fn is_moving(&self) -> bool {
         self.motion.changed.elapsed() < STILL
     }
@@ -501,7 +519,7 @@ impl World {
         let frame = m.last_frame.elapsed();
         m.last_frame = Instant::now();
         // only pictures that follow each other without a pause say something about the speed
-        if ctx.requested_repaint_last_pass() {
+        if self.follows {
             m.slowest = m.slowest.max(frame);
         }
         if moved {
@@ -622,7 +640,7 @@ impl World {
                 .zip(&trees)
                 .map(|(&i, tree)| {
                     let l = &self.layers[i];
-                    lod::Part { tree, info: l.source.info(), bounds: Box::new(|k: &VoxelKey| l.stream.peek(k).map(|l| l.node.bounds)) }
+                    lod::Part { tree, info: l.source.info(), known: Box::new(|k: &VoxelKey| l.stream.peek(k).map(|l| lod::Read::new(&l.node))), dense: l.dense() }
                 })
                 .collect();
             lod::select(&parts, view, limits, filter)

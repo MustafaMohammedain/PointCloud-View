@@ -70,7 +70,7 @@ impl HttpSource {
     pub fn open(url: &str) -> Result<Box<dyn ByteSource>> {
         let target = Target::parse(url)?;
         let client = client::Client::new()?;
-        let r = with_retries(|| client.get(&target, Some((0, HEAD - 1)), WHOLE))?;
+        let r = with_retries(|| client.get(&target, Some((0, HEAD - 1)), WHOLE, &AtomicU64::new(0)))?;
         match r.status {
             206 => {
                 let len = r
@@ -103,7 +103,7 @@ impl ByteSource for HttpSource {
             buf.copy_from_slice(&self.head[offset as usize..end as usize]);
             return Ok(());
         }
-        let r = with_retries(|| self.client.get(&self.target, Some((offset, end - 1)), buf.len() as u64))?;
+        let r = with_retries(|| self.client.get(&self.target, Some((offset, end - 1)), buf.len() as u64, &AtomicU64::new(0)))?;
         if r.status != 206 {
             return Err(status_error(r.status, &self.target.host));
         }
@@ -115,9 +115,17 @@ impl ByteSource for HttpSource {
         Ok(())
     }
 
-    fn downloaded(&self) -> u64 {
+    fn bytes_read(&self) -> u64 {
         self.downloaded.load(Ordering::Relaxed)
     }
+}
+
+/// A whole answer of at most `limit` bytes, with the status of the server. `seen` tells how much has arrived.
+pub fn fetch(url: &str, limit: u64, seen: &AtomicU64) -> Result<(u32, Vec<u8>)> {
+    let target = Target::parse(url)?;
+    let client = client::Client::new()?;
+    let r = with_retries(|| client.get(&target, None, limit, seen))?;
+    Ok((r.status, r.body))
 }
 
 fn status_error(status: u32, host: &str) -> anyhow::Error {
@@ -163,6 +171,7 @@ impl std::error::Error for Final {}
 mod client {
     use std::ffi::c_void;
     use std::ptr::null;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use anyhow::{anyhow, bail, Result};
 
@@ -272,7 +281,7 @@ mod client {
             Ok(Self { session })
         }
 
-        pub fn get(&self, t: &Target, range: Option<(u64, u64)>, limit: u64) -> Result<Response> {
+        pub fn get(&self, t: &Target, range: Option<(u64, u64)>, limit: u64, seen: &AtomicU64) -> Result<Response> {
             let (host, verb, path) = (wide(&t.host), wide("GET"), wide(&t.path));
             let headers = range.map(|(a, b)| wide(&format!("Range: bytes={a}-{b}\r\n")));
             unsafe {
@@ -323,6 +332,7 @@ mod client {
                             break;
                         }
                         body.extend_from_slice(&part[..n as usize]);
+                        seen.store(body.len() as u64, Ordering::Relaxed);
                         if body.len() as u64 > limit {
                             bail!(Final(super::status_error(200, &t.host).to_string()));
                         }
@@ -339,6 +349,7 @@ mod client {
 mod client {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpStream;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
     use anyhow::{bail, Context, Result};
@@ -352,7 +363,7 @@ mod client {
             Ok(Self)
         }
 
-        pub fn get(&self, t: &Target, range: Option<(u64, u64)>, limit: u64) -> Result<Response> {
+        pub fn get(&self, t: &Target, range: Option<(u64, u64)>, limit: u64, seen: &AtomicU64) -> Result<Response> {
             if t.secure {
                 bail!(Final("HTTPS is only available in the Windows version".into()));
             }
@@ -381,6 +392,7 @@ mod client {
             let mut body = Vec::new();
             if matches!(status, 200 | 206) {
                 r.take(limit + 1).read_to_end(&mut body)?;
+                seen.store(body.len() as u64, Ordering::Relaxed);
                 if body.len() as u64 > limit {
                     bail!(Final(super::status_error(200, &t.host).to_string()));
                 }

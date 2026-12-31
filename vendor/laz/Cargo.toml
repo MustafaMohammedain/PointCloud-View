@@ -1,0 +1,21 @@
+# laz 0.9.3 by Thomas Montaigu and others, https://github.com/tmontaigu/laz-rs, licensed under Apache-2.0 (see LICENSE.txt and
+# COPYING). Copied from crates.io without its tests and examples. Changed for PointCloud View, see README-CHANGES.md.
+[package]
+name = "laz"
+version = "0.9.3"
+edition = "2021"
+license = "Apache-2.0"
+description = "Rust port of Laszip compression. of the LAS format"
+repository = "https://github.com/tmontaigu/laz-rs"
+publish = false
+
+[features]
+default = []
+parallel = ["rayon"]
+
+[dependencies]
+byteorder = "1.4.3"
+num-traits = "0.2.14"
+rayon = { version = "1.2.0", optional = true }
+
+[workspace]

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, Layout, Pos2, Rect, Sense, StrokeKind, TextureHandle, TextureOptions, Ui};
 
+use crate::about::COPYRIGHT;
 use crate::app::{Shell, Wish};
 use crate::icons::{self, Icon};
 use crate::preview;
@@ -69,7 +70,7 @@ impl StartPage {
         // as many rows as fit below the logo and the buttons
         let logo = (rect.height() * 0.24).clamp(110.0, 190.0);
         let top = logo + 34.0 + 22.0 + 46.0;
-        let rows = (((rect.height() - top - 60.0) / (CARD.y + GAP)) as usize).clamp(1, 2);
+        let rows = (((rect.height() - top - 84.0) / (CARD.y + GAP)) as usize).clamp(1, 2);
         let shown = scenes.len().min(columns * rows);
         let list = if shown > 0 { 40.0 + (shown.div_ceil(columns)) as f32 * (CARD.y + GAP) } else { 0.0 };
         let height = top + list;
@@ -128,7 +129,7 @@ impl StartPage {
             y += 28.0;
             for (k, (i, scene)) in scenes.into_iter().take(shown).enumerate() {
                 let at = pos2(left + (k % columns) as f32 * (CARD.x + GAP), y + (k / columns) as f32 * (CARD.y + GAP));
-                if at.y + CARD.y > rect.bottom() {
+                if at.y + CARD.y > rect.bottom() - 30.0 {
                     break;
                 }
                 self.card(ui, shell, i, scene, at);
@@ -136,6 +137,18 @@ impl StartPage {
         }
         if let Some(s) = open.filter(|_| beside) {
             self.back(ui, shell, corner, &s);
+        }
+
+        let foot = format!("Version {}   {COPYRIGHT}", env!("CARGO_PKG_VERSION"));
+        let foot = |colour| ui.painter().layout_no_wrap(foot.clone(), regular(11.8), colour);
+        let place = Rect::from_center_size(rect.center_bottom() - vec2(0.0, 17.0), foot(p.faint).size() + vec2(16.0, 8.0));
+        let r = ui.interact(place, ui.id().with("about"), Sense::click());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "About"));
+        let g = foot(if r.hovered() { p.text_2 } else { p.faint });
+        ui.painter().rect_filled(place, 8.0, p.card);
+        ui.painter().galley(place.center() - g.size() * 0.5, g, p.faint);
+        if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("About PointCloud View, and updates").clicked() {
+            shell.wishes.push(Wish::About);
         }
     }
 

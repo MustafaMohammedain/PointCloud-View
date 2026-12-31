@@ -60,7 +60,7 @@ impl CopcSource {
             thinned: 1,
             bounds,
             root,
-            root_spacing: if c.f64(32) > 0.0 { c.f64(32) } else { half / 64.0 },
+            root_spacing: super::spacing_of(c.f64(32), &root),
             has_rgb: layout.rgb.is_some(),
             has_lines: layout.rgb.is_none(),
             has_intensity: true,
@@ -175,8 +175,8 @@ impl PointSource for CopcSource {
         best.found().context("The point is no longer in the file")
     }
 
-    fn downloaded(&self) -> u64 {
-        self.file.downloaded()
+    fn bytes_read(&self) -> u64 {
+        self.file.bytes_read()
     }
 }
 
@@ -293,7 +293,7 @@ mod tests {
         let url = super::super::location::Location::parse(&format!("{base}/a.copc.laz?sig=1"));
         let src = super::super::open(&url, &Progress::default()).unwrap();
         assert_eq!(src.info().display_name, "a.copc.laz");
-        assert!(src.downloaded() < src.info().file_size / 2, "{} of {}", src.downloaded(), src.info().file_size);
+        assert!(src.bytes_read() < src.info().file_size / 2, "{} of {}", src.bytes_read(), src.info().file_size);
         assert_eq!(all_points(&*src).1, 60_000);
         assert!(requests.load(std::sync::atomic::Ordering::Relaxed) > 5);
         std::fs::remove_dir_all(&dir).unwrap();

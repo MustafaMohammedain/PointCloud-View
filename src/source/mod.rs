@@ -80,6 +80,13 @@ pub struct PointDetails {
 
 pub type Tree = NodeMap<HierarchyEntry>;
 
+/// The distance between the points of the coarsest level. If what the file says can't be right, it is what most programs
+/// use: with a wrong one, the cloud would never get finer, or all of it would be read at once.
+fn spacing_of(stated: f64, root: &Aabb) -> f64 {
+    let size = root.max_extent();
+    if (size / 4096.0..=size / 4.0).contains(&stated) { stated } else { size / 128.0 }
+}
+
 /// An octree of points, read from a file or built in memory.
 pub trait PointSource: Send + Sync {
     fn info(&self) -> &CloudInfo;
@@ -112,8 +119,8 @@ pub trait PointSource: Send + Sync {
         (1.0, 0.0)
     }
 
-    /// Bytes that came over the network so far.
-    fn downloaded(&self) -> u64 {
+    /// How much was read so far, from a drive or a server.
+    fn bytes_read(&self) -> u64 {
         0
     }
 }

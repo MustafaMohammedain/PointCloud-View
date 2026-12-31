@@ -17,6 +17,7 @@ use crate::source::las::angle_of;
 use crate::source::location::Location;
 use crate::source::{PointSource, Tree};
 use crate::stream::{CardFull, Stream};
+use crate::system;
 use crate::tools::Filter;
 
 /// Steps in which heights are counted.
@@ -50,6 +51,11 @@ pub struct Layer {
     /// Points that are closer than this to a surface don't stand alone.
     close: f64,
     typical_of: usize,
+    /// On a server or a network drive.
+    pub is_far: bool,
+    /// See `lod::Part`, and from how many nodes it comes.
+    dense: f64,
+    dense_of: usize,
     /// Octants with nothing but lonely points, per node. Looked up again when more of the tree is known.
     lonely: NodeMap<u8>,
     lonely_of: usize,
@@ -280,6 +286,7 @@ impl Layer {
             }),
             Box::new(move || repaint.request_repaint()),
         );
+        let is_far = source.info().location.path().is_none_or(system::is_on_network);
         let close = air::cell_size(source.info(), source.info().crs.unit.per_metre());
         Self {
             id,
@@ -298,6 +305,9 @@ impl Layer {
             focus: Vec::new(),
             typical: f64::INFINITY,
             typical_of: 0,
+            is_far,
+            dense: 1.0,
+            dense_of: 0,
             lonely: NodeMap::default(),
             lonely_of: 0,
             lonely_since: Instant::now(),
@@ -332,6 +342,11 @@ impl Layer {
         self.source.info().root_spacing / (1u64 << key.level.clamp(0, 62)) as f64
     }
 
+    /// See `lod::Part`.
+    pub fn dense(&self) -> f64 {
+        self.dense
+    }
+
     /// Typical distance between neighbouring points in this cloud.
     pub fn typical(&self) -> f64 {
         self.typical
@@ -341,6 +356,13 @@ impl Layer {
     pub fn begin(&mut self) -> bool {
         let new = self.stream.collect();
         self.stream.next_frame();
+        // not with every node, or the choice of nodes would never come to rest
+        if self.stream.gaps.len() >= (self.dense_of * 2).max(4) {
+            let mut all = self.stream.gaps.clone();
+            all.sort_unstable_by(f32::total_cmp);
+            self.dense = (all[all.len() / 2] as f64).clamp(0.05, 1.0);
+            self.dense_of = all.len();
+        }
         let known = self.source.tree().len();
         // the tree of a COPC file is read bit by bit
         if known > self.typical_of + self.typical_of / 2 {
@@ -404,6 +426,7 @@ impl Layer {
             origin: n.origin,
             size: n.size,
             gap: n.gap,
+            gaps: n.gaps,
             fine_gap: n.fine_gap,
             thinner: Drawn::thinner(seen, n.points.len() as u32),
             step,

@@ -303,3 +303,40 @@ pub fn decompress(
         run(&mut d, points, &mut each)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use laz::LazVlrBuilder;
+
+    /// The changes in `vendor/laz`. Without them, each of these ends the whole program.
+    #[test]
+    fn damaged_blocks_end_with_an_error() {
+        for (format, size) in [(1u8, 28), (3, 34), (6, 30), (7, 36)] {
+            let laz = LazVlrBuilder::default().with_point_format(format, 0).unwrap().build();
+            assert_eq!(laz.items_size(), size);
+            // the first point, and then the same byte again and again: the last symbol of every table means "go on"
+            for byte in [0xFF, 0x7F, 0x80, 0x00] {
+                let mut data = vec![0u8; size as usize];
+                if format >= 6 {
+                    // the number of points, and layers of 4 GB
+                    data.extend(5000u32.to_le_bytes());
+                    data.extend([byte; 100]);
+                }
+                data.extend(std::iter::repeat_n(byte, 60_000));
+                let mut n = 0;
+                let _ = decompress(&laz, data, 5000, DecompressionSelection::all(), |_| n += 1);
+                assert!(n <= 5000);
+            }
+            // layers that are there, but full of nonsense
+            if format >= 6 {
+                let layers = if format == 6 { 9 } else { 10 };
+                let mut data = vec![0u8; size as usize];
+                data.extend(5000u32.to_le_bytes());
+                (0..layers).for_each(|_| data.extend(3000u32.to_le_bytes()));
+                data.extend(std::iter::repeat_n(0xFF, 3000 * layers));
+                let _ = decompress(&laz, data, 5000, DecompressionSelection::all(), |_| ());
+            }
+        }
+    }
+}

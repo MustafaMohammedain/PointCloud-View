@@ -637,6 +637,18 @@ fn controls(ui: &mut Ui, shell: &mut Shell, world: &mut World, rect: Rect) {
             world.look(Preset::Plan);
         }
     }
+    if world.is_out_of_sight() {
+        floating(ui, &p, "out of sight", inner.center(), Align2::CENTER_CENTER, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("The cloud is not in the picture.").font(regular(12.6)).color(p.text));
+                ui.add_space(4.0);
+                if widgets::Button::new("Show it").show(ui, &p).on_hover_text("Show everything (F)").clicked() {
+                    world.fit();
+                }
+            });
+        });
+    }
     floating(ui, &p, "zoom", inner.right_bottom() - vec2(0.0, 50.0), Align2::RIGHT_BOTTOM, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         if widgets::icon_button(ui, &p, Icon::Plus, 32.0, false, "Closer").clicked() {

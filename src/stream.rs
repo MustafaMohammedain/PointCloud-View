@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 
 use crate::octree::{DecodedNode, NodeMap, NodeSet, VoxelKey};
+use crate::source::location::Location;
+use crate::source::memory::give_back;
 use crate::source::PointSource;
 use crate::system::{self, cores};
 
@@ -37,7 +39,7 @@ impl std::error::Error for CardFull {}
 
 /// A cloud with nodes to read.
 trait Reader: Send + Sync {
-    /// Nobody waits for anything from it.
+    /// Nobody waits for anything from it, or it has asked for enough already.
     fn is_done(&self) -> bool;
     /// Reads its most urgent node.
     fn step(&self);
@@ -64,6 +66,11 @@ fn is_same(a: &Arc<dyn Reader>, b: &Arc<dyn Reader>) -> bool {
     std::ptr::eq(Arc::as_ptr(a).cast::<()>(), Arc::as_ptr(b).cast::<()>())
 }
 
+/// On a web server or another computer, so that reading is mostly waiting.
+fn is_far(location: &Location) -> bool {
+    location.path().is_none_or(system::is_on_network)
+}
+
 impl Pool {
     fn new(limit: usize) -> Self {
         Self { limit, state: Mutex::default(), wake: Condvar::new() }
@@ -75,10 +82,10 @@ impl Pool {
         POOL.get_or_init(|| Pool::new(cores().saturating_sub(1).max(1)))
     }
 
-    /// For clouds on web servers. These threads mostly wait for the answer of a server that can be on the other side of the
-    /// world, so their number has nothing to do with the processors. There are not more either: a server shouldn't get
-    /// hundreds of requests at once from one visitor.
-    fn web() -> &'static Pool {
+    /// For clouds on web servers and network drives. These threads mostly wait for the answer of a server that can be on the
+    /// other side of the world, so their number has nothing to do with the processors. There are not more either: a server
+    /// shouldn't get hundreds of requests at once from one visitor.
+    fn far() -> &'static Pool {
         static POOL: OnceLock<Pool> = OnceLock::new();
         POOL.get_or_init(|| Pool::new(32))
     }
@@ -128,6 +135,11 @@ impl Pool {
             r.step();
             since = Instant::now();
             s = lock(&self.state);
+            // it may have left the row because it had asked for enough
+            if !r.is_done() && !s.row.iter().any(|o| is_same(o, &r)) {
+                s.row.push_back(r);
+                self.wake.notify_one();
+            }
         }
     }
 }
@@ -155,11 +167,72 @@ struct Failure {
     last: Instant,
 }
 
-#[derive(Default)]
+/// How many nodes are asked for at once from a server or a network drive.
+///
+/// A slow line is full with a few of them. All others would only wait in it, and after a turn of the view the first new node
+/// would have to wait for all of them. A server far away, on the other hand, answers late but many at once. So there are
+/// more and more, as long as the answers don't take longer because of it.
+struct Flow {
+    most: usize,
+    now: usize,
+    /// Nodes since the number was changed. The first ones were asked for before that, and say nothing about it.
+    seen: usize,
+    /// Seconds for a node, summed up over the ones that count, and the usual time when it was shortest.
+    sum: f64,
+    least: f64,
+}
+
+impl Flow {
+    const FEWEST: usize = 4;
+    /// Nobody minds to wait this long, in seconds.
+    const SOON: f64 = 0.35;
+
+    fn new(most: usize) -> Self {
+        Self { most, now: Self::FEWEST, seen: 0, sum: 0.0, least: f64::INFINITY }
+    }
+
+    /// A node has taken this long, while as many as possible were asked for.
+    fn learn(&mut self, seconds: f64) {
+        self.seen += 1;
+        if self.seen <= self.now {
+            return;
+        }
+        self.sum += seconds;
+        let count = self.seen - self.now;
+        if count < (self.now / 2).max(3) {
+            return;
+        }
+        let usual = self.sum / count as f64;
+        self.least = self.least.min(usual);
+        let limit = (self.least * 2.0).max(Self::SOON);
+        if usual > limit && self.now <= Self::FEWEST {
+            // it isn't because of us
+            self.least *= 1.5;
+        }
+        self.now = if usual < limit * 0.6 {
+            self.now * 2
+        } else if usual <= limit {
+            self.now + 1
+        } else {
+            (self.now as f64 * (limit / usual).max(0.5)) as usize
+        };
+        self.now = self.now.clamp(Self::FEWEST, self.most.max(Self::FEWEST));
+        (self.seen, self.sum) = (0, 0.0);
+    }
+}
+
 struct Queue {
     /// Most urgent last.
     jobs: Vec<VoxelKey>,
     running: NodeSet,
+    /// None for a local drive.
+    flow: Option<Flow>,
+}
+
+impl Queue {
+    fn is_full(&self) -> bool {
+        self.flow.as_ref().is_some_and(|f| self.running.len() >= f.now)
+    }
 }
 
 type Finished<G> = (VoxelKey, Result<Option<Loaded<G>>>);
@@ -179,7 +252,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub struct Stream<G> {
+pub struct Stream<G: Send + Sync + 'static> {
     shared: Arc<Shared<G>>,
     /// The same, for the threads.
     reader: Arc<dyn Reader>,
@@ -191,6 +264,11 @@ pub struct Stream<G> {
     counted: NodeSet,
     frame: u64,
     bytes: usize,
+    /// Nodes that were read so far.
+    pub arrived: usize,
+    /// The usual distance between the points of a node, as a share of what the format promises. For the first nodes with
+    /// enough points to tell.
+    pub gaps: Vec<f32>,
     /// The last thing that went wrong, for the user.
     pub error: Option<String>,
 }
@@ -198,12 +276,14 @@ pub struct Stream<G> {
 impl<G: Send + Sync + 'static> Stream<G> {
     /// `upload` copies a node to the graphics card, `notify` is called when something has been read.
     pub fn new(source: Arc<dyn PointSource>, upload: Upload<G>, notify: Box<dyn Fn() + Send + Sync>) -> Self {
-        let pool = if source.info().location.is_url() { Pool::web() } else { Pool::disk() };
+        let far = is_far(&source.info().location);
+        // with many processors there are enough threads for both, waiting and decoding
+        let pool = if far && Pool::disk().limit < Pool::far().limit { Pool::far() } else { Pool::disk() };
         let shared = Arc::new(Shared {
             source,
             upload,
             notify,
-            queue: Mutex::default(),
+            queue: Mutex::new(Queue { jobs: Vec::new(), running: NodeSet::default(), flow: far.then(|| Flow::new(pool.limit)) }),
             finished: Mutex::new(Vec::new()),
             busy: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
@@ -218,6 +298,8 @@ impl<G: Send + Sync + 'static> Stream<G> {
             counted: NodeSet::default(),
             frame: 0,
             bytes: 0,
+            arrived: 0,
+            gaps: Vec::new(),
             error: None,
         }
     }
@@ -232,8 +314,13 @@ impl<G: Send + Sync + 'static> Stream<G> {
                     self.failed.remove(&key);
                     if self.counted.insert(key) {
                         loaded.node.classes.iter().for_each(|&(c, n)| self.classes[c as usize] += n as u64);
+                        if loaded.node.points.len() >= 2000 && self.gaps.len() < 1024 {
+                            let promised = self.shared.source.info().root_spacing / (1u64 << key.level.clamp(0, 62)) as f64;
+                            self.gaps.push((loaded.node.gap as f64 / promised.max(1e-9)) as f32);
+                        }
                     }
                     let bytes = loaded.node.bytes();
+                    self.arrived += 1;
                     self.bytes += bytes;
                     if let Some(old) = self.cache.insert(key, Entry { loaded, bytes, used: self.frame }) {
                         self.bytes -= old.bytes;
@@ -338,28 +425,34 @@ impl<G: Send + Sync + 'static> Stream<G> {
     }
 }
 
-impl<G> Drop for Stream<G> {
+impl<G: Send + Sync + 'static> Drop for Stream<G> {
     fn drop(&mut self) {
         // a thread that is still reading for it, perhaps from a slow server, keeps what it needs
         self.shared.stop.store(true, Ordering::Relaxed);
         lock(&self.shared.queue).jobs.clear();
         self.pool.forget(&self.reader);
+        give_back(std::mem::take(&mut self.cache));
     }
 }
 
 impl<G: Send + Sync> Reader for Shared<G> {
     fn is_done(&self) -> bool {
-        self.stop.load(Ordering::Relaxed) || lock(&self.queue).jobs.is_empty()
+        let q = lock(&self.queue);
+        self.stop.load(Ordering::Relaxed) || q.jobs.is_empty() || q.is_full()
     }
 
     fn step(&self) {
         let key = {
             let mut q = lock(&self.queue);
+            if q.is_full() {
+                return;
+            }
             let Some(k) = q.jobs.pop() else { return };
             q.running.insert(k);
             k
         };
         self.busy.fetch_add(1, Ordering::Relaxed);
+        let began = Instant::now();
         let read = || -> Result<Option<Loaded<G>>> {
             let is_page = self.source.tree().get(&key).is_some_and(|e| e.is_page());
             if is_page {
@@ -373,7 +466,13 @@ impl<G: Send + Sync> Reader for Shared<G> {
         let result = catch_unwind(AssertUnwindSafe(read)).unwrap_or_else(|p| Err(anyhow!("Node {key:?} cannot be read: {}", text(&*p))));
         // first the result, then the end of the job: otherwise the node would be asked for once more in between
         lock(&self.finished).push((key, result));
-        lock(&self.queue).running.remove(&key);
+        let mut q = lock(&self.queue);
+        let full = q.is_full();
+        q.running.remove(&key);
+        if let Some(f) = q.flow.as_mut().filter(|_| full) {
+            f.learn(began.elapsed().as_secs_f64());
+        }
+        drop(q);
         self.busy.fetch_sub(1, Ordering::Relaxed);
         if !self.stop.load(Ordering::Relaxed) {
             (self.notify)();
@@ -423,6 +522,7 @@ mod tests {
         info: CloudInfo,
         tree: RwLock<Tree>,
         reads: AtomicUsize,
+        wait: Duration,
     }
 
     impl PointSource for Fake {
@@ -438,6 +538,7 @@ mod tests {
         }
         fn decode(&self, key: VoxelKey) -> Result<Arc<DecodedNode>> {
             self.reads.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(self.wait);
             match key.x {
                 1 => anyhow::bail!("bad block"),
                 2 => panic!("decoder bug"),
@@ -476,11 +577,65 @@ mod tests {
         for x in 0..8 {
             tree.insert(key(x), HierarchyEntry { offset: 0, byte_size: 1, point_count: if x == 5 { -1 } else { 100 } });
         }
-        Arc::new(Fake { info, tree: RwLock::new(tree), reads: AtomicUsize::new(0) })
+        Arc::new(Fake { info, tree: RwLock::new(tree), reads: AtomicUsize::new(0), wait: Duration::ZERO })
     }
 
     fn key(x: i32) -> VoxelKey {
         VoxelKey { level: 3, x, y: 0, z: 0 }
+    }
+
+    /// Nodes that a server answers in `delay` seconds, and the line has room for `rate` of them per second. Returns how many
+    /// are asked for at once in the end, and how many come per second.
+    fn over_a_line(delay: f64, rate: f64) -> (usize, f64) {
+        let mut flow = Flow::new(32);
+        let (mut now, mut free, mut count) = (0.0, 0.0f64, 0);
+        // when each of them was asked for, and when it is here
+        let mut running: Vec<(f64, f64)> = Vec::new();
+        while count < 600 {
+            while running.len() < flow.now {
+                free = free.max(now) + 1.0 / rate;
+                running.push((now, free + delay));
+            }
+            let next = (0..running.len()).min_by(|&a, &b| running[a].1.total_cmp(&running[b].1)).unwrap();
+            let (asked, here) = running.swap_remove(next);
+            now = here;
+            flow.learn(here - asked);
+            count += 1;
+        }
+        (flow.now, count as f64 / now)
+    }
+
+    #[test]
+    fn a_slow_line_is_full_but_not_crowded() {
+        // 100 Mbit/s and half a megabyte for a node
+        let (at_once, rate) = over_a_line(0.002, 22.0);
+        assert!((4..=11).contains(&at_once) && rate > 21.0, "{at_once} {rate}");
+        // ten times as fast: more of them, and all that the line can do
+        let (at_once, rate) = over_a_line(0.002, 220.0);
+        assert!(at_once > 20 && rate > 200.0, "{at_once} {rate}");
+        // a fast server at the other end of the world gets as many as before
+        let (at_once, rate) = over_a_line(0.6, 500.0);
+        assert!(at_once == 32 && rate > 38.0, "{at_once} {rate}");
+    }
+
+    #[test]
+    fn a_server_gets_a_few_requests_at_first() {
+        let mut source = Arc::into_inner(fake()).unwrap();
+        source.info.location = Location::parse("https://example.com/x");
+        source.wait = Duration::from_millis(20);
+        let nodes = 60;
+        for x in 0..nodes {
+            source.tree.get_mut().unwrap().insert(key(x + 100), HierarchyEntry { offset: 0, byte_size: 1, point_count: 100 });
+        }
+        let mut s = Stream::new(Arc::new(source), Box::new(|_| Ok(())), Box::new(|| ()));
+        s.want((0..nodes).map(|x| key(x + 100)));
+        std::thread::sleep(Duration::from_millis(10));
+        let (waiting, busy) = s.pending();
+        assert!(busy <= Flow::FEWEST && waiting >= nodes as usize - Flow::FEWEST, "{waiting} {busy}");
+        // nobody has to ask again for the others
+        settle(&mut s);
+        assert_eq!(s.len(), nodes as usize);
+        assert!(lock(&s.shared.queue).flow.as_ref().unwrap().now > Flow::FEWEST);
     }
 
     fn settle(s: &mut Stream<()>) {

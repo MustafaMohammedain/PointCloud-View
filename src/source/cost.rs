@@ -7,6 +7,7 @@ use glam::DVec2;
 use super::file::PointFile;
 use super::las::LasHeader;
 use super::many::Tile;
+use super::memory::MIN_POINTS;
 use super::Progress;
 use crate::stream::in_parallel;
 
@@ -40,9 +41,41 @@ pub struct Cost {
     pub part: Vec<usize>,
 }
 
+/// Files that take a while because they have to be read completely, every time that they are opened.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Slow {
+    /// How many there are, and the name of the first one.
+    pub files: usize,
+    pub name: String,
+    pub points: u64,
+    /// Points that the free memory has room for.
+    pub room: u64,
+    /// All of them are LAS or LAZ files, which can be converted.
+    pub las: bool,
+}
+
+/// Points that a processor core reads from a LAZ file in a second, less what is lost when many of them share the work.
+const A_SECOND: u64 = 600_000;
+/// Nobody minds to wait this long, in seconds.
+const SOON: u64 = 3;
+
+/// Looks at the files that have to be read completely. None if they are open in a moment anyway.
+pub fn slow(tiles: &[Tile], whole: &[bool], free: u64, cores: usize) -> Option<Slow> {
+    let read: Vec<&Tile> = tiles.iter().zip(whole).filter(|(_, w)| **w).map(|(t, _)| t).collect();
+    let first = read.first()?;
+    // a few of them are enough to know what the others are like
+    let looks: Vec<Look> = read.iter().take(16).filter_map(|t| look(t).ok()).collect();
+    let points = looks.iter().map(|l| l.points).sum::<u64>().checked_div(looks.len() as u64)?.saturating_mul(read.len() as u64);
+    // several files are built one after the other
+    let room = (free / 10 * 6 / if read.len() == 1 { KEPT + BUILD } else { KEPT }).max(MIN_POINTS);
+    let long = points > A_SECOND * cores as u64 * SOON;
+    (long || points > room).then(|| Slow { files: read.len(), name: first.location.name(), points, room, las: looks.iter().all(|l| l.las) })
+}
+
 /// What the start of a file tells.
 #[derive(Copy, Clone, Default)]
 struct Look {
+    las: bool,
     whole: bool,
     points: u64,
     bytes: u64,
@@ -60,14 +93,14 @@ fn look(t: &Tile) -> Result<Look> {
     let start = file.read(0, file.len.min(589))?;
     if !start.starts_with(b"LASF") {
         // the other formats take about this much for a point
-        return Ok(Look { whole: true, points: file.len / 25, bytes: file.len, middle: None });
+        return Ok(Look { las: false, whole: true, points: file.len / 25, bytes: file.len, middle: None });
     }
     let h = LasHeader::parse(&start)?;
     // the description of a COPC file comes right behind the header
     let at = h.header_size as usize + 2;
     let copc = h.compressed && start.get(at..at + 4) == Some(b"copc");
     let middle = Some(h.bounds.center().truncate()).filter(|m| m.is_finite());
-    Ok(Look { whole: !copc, points: h.point_count, bytes: file.len, middle })
+    Ok(Look { las: true, whole: !copc, points: h.point_count, bytes: file.len, middle })
 }
 
 /// Looks at clouds before they are opened. Tells which of them have to be read completely, and what is to be said about that
@@ -95,7 +128,7 @@ pub fn of(tiles: &[Tile], free: u64, threads: usize, progress: &Progress) -> Res
         return Ok((whole, None));
     }
     let mean = |f: fn(&Look) -> u64| read.iter().map(|l| f(l)).sum::<u64>() / read.len() as u64;
-    let usual = Look { whole: true, points: mean(|l| l.points), bytes: mean(|l| l.bytes), middle: None };
+    let usual = Look { las: true, whole: true, points: mean(|l| l.points), bytes: mean(|l| l.bytes), middle: None };
     // those that were not looked at are like the others
     let mut all = vec![usual; tiles.len()];
     chosen.iter().zip(&found).for_each(|(i, l)| all[*i] = l.unwrap_or(usual));
@@ -153,7 +186,7 @@ mod tests {
 
     /// 10 x 10 tiles.
     fn tiles(points: u64, bytes: u64) -> Vec<Look> {
-        (0..100).map(|i| Look { whole: true, points, bytes, middle: Some(DVec2::new((i % 10) as f64, (i / 10) as f64)) }).collect()
+        (0..100).map(|i| Look { las: true, whole: true, points, bytes, middle: Some(DVec2::new((i % 10) as f64, (i / 10) as f64)) }).collect()
     }
 
     #[test]
@@ -198,5 +231,26 @@ mod tests {
         assert_eq!((cost.clouds, cost.whole, cost.points, cost.estimated), (4, 3, 4500, false));
         assert!(cost.thin == Some(4) && cost.part.contains(&0));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn copc_is_suggested_where_it_helps() {
+        let folder = std::env::temp_dir();
+        let (las, other) = (folder.join("pcv_slow.las"), folder.join("pcv_slow.ply"));
+        synthetic::write_las(&las, &synthetic::scene(5000)).unwrap();
+        std::fs::write(&other, vec![b'x'; 100_000]).unwrap();
+        let tile = |p: &std::path::Path| Tile::from(Location::File(p.to_path_buf()));
+        let free = 16 << 30;
+        // open in a moment
+        assert_eq!(slow(&[tile(&las)], &[true], free, 8), None);
+        // on a computer that needs very long for them
+        let s = slow(&[tile(&las), tile(&las)], &[true, true], free, 0).unwrap();
+        assert_eq!((s.files, s.points, s.las, s.name.as_str()), (2, 10_000, true, "pcv_slow.las"));
+        assert!(s.room > slow(&[tile(&las)], &[true], free, 0).unwrap().room);
+        assert!(!slow(&[tile(&las), tile(&other)], &[true, true], free, 0).unwrap().las);
+        // what opens at once doesn't count, and neither does what is not there
+        assert_eq!(slow(&[tile(&las)], &[false], free, 0), None);
+        assert_eq!(slow(&[tile(&folder.join("pcv_not_there.las"))], &[true], free, 0), None);
+        drop((std::fs::remove_file(&las), std::fs::remove_file(&other)));
     }
 }

@@ -15,6 +15,7 @@ use eframe::egui_wgpu::{wgpu, CallbackResources, CallbackTrait, ScreenDescriptor
 use crate::lod;
 use crate::packed::{FrameNode, GapUniforms, LightUniforms, PackedPoint, SceneUniforms};
 use clock::Clock;
+pub use clock::Timed;
 
 mod clock;
 
@@ -169,7 +170,7 @@ impl Scene {
 #[derive(Default)]
 pub struct Report {
     /// How long the card needed for how many points.
-    pub times: Vec<(Work, f64)>,
+    pub times: Vec<Timed>,
     /// A picture is not finished yet: the window has to be drawn once more.
     pub unfinished: bool,
     /// Pictures of the points made so far.
@@ -264,7 +265,14 @@ fn storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
 }
 
 /// A pass over the whole picture.
-fn cover(encoder: &mut wgpu::CommandEncoder, label: &str, into: &[&wgpu::TextureView], pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup) {
+fn cover(
+    encoder: &mut wgpu::CommandEncoder,
+    label: &str,
+    into: &[&wgpu::TextureView],
+    pipeline: &wgpu::RenderPipeline,
+    group: &wgpu::BindGroup,
+    clock: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) {
     let targets: Vec<_> = into
         .iter()
         .map(|view| {
@@ -275,7 +283,8 @@ fn cover(encoder: &mut wgpu::CommandEncoder, label: &str, into: &[&wgpu::Texture
             })
         })
         .collect();
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(label), color_attachments: &targets, ..Default::default() });
+    let mut pass =
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(label), color_attachments: &targets, timestamp_writes: clock, ..Default::default() });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, group, &[]);
     pass.draw(0..3, 0..1);
@@ -509,18 +518,25 @@ impl Renderer {
             }
         }
         drop(pass);
-        if let Some(c) = &self.clock {
-            c.stop(encoder);
-        }
         (next, work)
     }
 
     /// Closes the gaps and turns on the light.
-    fn finish(&self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, surface: &Surface, closed: &Closed, scene: &Scene, into: &wgpu::TextureView) {
+    #[allow(clippy::too_many_arguments)]
+    fn finish(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        surface: &Surface,
+        closed: &Closed,
+        scene: &Scene,
+        into: &wgpu::TextureView,
+        clock: Option<&Clock>,
+    ) {
         queue.write_buffer(&self.gap_uniforms, 0, bytemuck::bytes_of(&scene.gaps));
         queue.write_buffer(&self.light_uniforms, 0, bytemuck::bytes_of(&scene.light));
-        cover(encoder, "gaps", &[&closed.colour, &closed.depth], &self.gaps, &surface.gaps_group);
-        cover(encoder, "light", &[into], &self.light, &closed.group);
+        cover(encoder, "gaps", &[&closed.colour, &closed.depth], &self.gaps, &surface.gaps_group, clock.and_then(|c| c.finishing(false)));
+        cover(encoder, "light", &[into], &self.light, &closed.group, clock.and_then(|c| c.finishing(true)));
     }
 
     /// Makes the picture of the points, unless the last one is still right.
@@ -548,7 +564,7 @@ impl Renderer {
         if let Some(s) = shown.as_mut().filter(|s| (s.gaps, s.light) != (scene.gaps, scene.light) && (same || scene.still)) {
             // only the light has changed
             (s.gaps, s.light) = (scene.gaps, scene.light);
-            self.finish(queue, &mut encoder, &front, &closed, s, &front.lit_view);
+            self.finish(queue, &mut encoder, &front, &closed, s, &front.lit_view, None);
         }
         let (mut front, mut back) = (front, self.back.take());
         if same {
@@ -572,7 +588,7 @@ impl Renderer {
                 if let Some(s) = &shown {
                     (job.scene.gaps, job.scene.light) = (s.gaps, s.light);
                 }
-                self.finish(queue, &mut encoder, &behind, &closed, &job.scene, &behind.lit_view);
+                self.finish(queue, &mut encoder, &behind, &closed, &job.scene, &behind.lit_view, self.clock.as_ref());
                 back = Some(std::mem::replace(&mut front, behind));
                 shown = Some(job.scene);
                 pictures = 1;
@@ -584,9 +600,12 @@ impl Renderer {
             self.job = None;
             self.write_scene(device, queue, &scene);
             work = Some(self.draw_points(&mut encoder, &front, &scene, 0, f64::INFINITY).1);
-            self.finish(queue, &mut encoder, &front, &closed, &scene, &front.lit_view);
+            self.finish(queue, &mut encoder, &front, &closed, &scene, &front.lit_view, self.clock.as_ref());
             shown = Some(scene);
             pictures = 1;
+        }
+        if let (Some(c), Some(_)) = (&mut self.clock, work) {
+            c.stop(&mut encoder, pictures > 0);
         }
         // right away: the window's own commands are thrown away when it can't be drawn for a moment
         queue.submit([encoder.finish()]);
@@ -617,7 +636,10 @@ impl Renderer {
             next = n;
             let last = next >= scene.order.len();
             if last {
-                self.finish(queue, &mut encoder, &surface, &closed, scene, into);
+                self.finish(queue, &mut encoder, &surface, &closed, scene, into, self.clock.as_ref());
+            }
+            if let Some(c) = &mut self.clock {
+                c.stop(&mut encoder, last);
             }
             queue.submit([encoder.finish()]);
             if let Some(c) = &mut self.clock {

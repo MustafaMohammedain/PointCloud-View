@@ -1,23 +1,23 @@
 # PointCloud View: roadmap
 
-State: version 0.4.2, 30 December 2026. `[ ]` is open, `[x]` is done.
+State: version 0.4.6, 31 December 2026. `[ ]` is open, `[x]` is done.
 
 ## 1. Before the next release
-- [ ] Publish 0.4.2 as a release.
-- [ ] Remove two files that are no longer used: `src/cloud.rs` and `src/renderer/edl.wgsl`.
+- [ ] Publish 0.4.6 as a release. The update check in the program finds only published releases with a ZIP file.
 - [ ] Run `Rebuild Release.cmd` once and compare the result with the delivered program. So far, the Visual Studio build was only checked, not run.
 
 ## 2. Open issues
 | # | Issue | Next step |
 |---|---|---|
 | 1 | **Many ordinary LAZ tiles** are each read completely into memory. Since 0.4.2 the program asks first and can open a part of them. | Show such tiles by their outlines and read only those near the camera. |
-| 2 | **Black patches on steep slopes** remain in a 2.6 billion point cloud from photos, even at full detail. | Check in the file whether there are points. If not, it is a gap in the data and no fault. |
+| 2 | **Black patches on steep slopes** remained in a 2.6 billion point cloud from photos, even at full detail. | Look at them again with 0.4.6, which fixes a fault that looks like this. If they are still there, check in the file whether there are points. |
 | 3 | **Small holes** remain close up at a point size around 30 %. | Let the closing of gaps reach farther for very small points, without filling trees. |
 | 4 | **Files with points outside their octree nodes** may not follow the new rule for point sizes while moving: their points can be drawn at 100 %. Found by reading the code, not seen yet. | Make such a file and test it. |
 | 5 | **Clumps of noise at the edge of the picture** can stay although lonely points are hidden, until the view shows what is around them. The same goes for clumps closer than about 10 metres to the ground. | Read the neighbourhood of such clumps, too. |
+| 6 | **The scale bar jumps** when a drag begins on something much nearer or farther than before. It is right for the place that was taken, but it looks like a jump. | Let it follow the middle of the picture. |
 
 ## 3. To be tested
-Tested with 0.4.1 on an RTX 3080 Laptop: four large clouds of 45 million to 2.6 billion points, COPC and Potree. With 0.4.2: COPC clouds of 1.6 and 54.6 billion points straight from a link, and a `.vpc` link with 5,553 LAZ tiles up to the question whether to open them. Tested on software graphics only: public and generated COPC and LAS clouds.
+Tested with 0.4.1 on an RTX 3080 Laptop: four large clouds of 45 million to 2.6 billion points, COPC and Potree. With 0.4.2: COPC clouds of 1.6 and 54.6 billion points straight from a link, and a `.vpc` link with 5,553 LAZ tiles up to the question whether to open them. With 0.4.3 on an RTX 5000 Ada: a COPC cloud of 2.75 billion points from a local disk and from a network drive with 100 Mbit/s. Tested on software graphics only: public and generated COPC and LAS clouds.
 
 **Formats, on screen**
 - [ ] E57 with several scans
@@ -70,13 +70,36 @@ Tested with 0.4.1 on an RTX 3080 Laptop: four large clouds of 45 million to 2.6 
 - A compute shader renderer: measured on two cards, and it was not faster on either.
 - An own LAZ decoder: not worth the effort.
 
-## 6. Done in 0.4.2
+## 6. Done in 0.4.6
+- [x] Black blocks on thin ground beside something dense, while moving and at rest, although the program said "Full detail". It believed the distance between points that the COPC format promises. Files whose coarse nodes are a random sample of the cloud don't keep that promise. The distances are now measured on the ground of each octant. On generated clouds, up to 46 % of the ground was missing in a view, now at most 0.5 %; even clouds need as many points as before
+- [x] A black square around a place where the scanner stood still for a while. All points of the coarse nodes there can lie on half a metre, as if nothing were around it. The program now compares them with the list of nodes in the file, which says where finer points are
+- [x] Even times between pictures on fast screens: all pictures of a movement get the same number of refreshes, and the program's own work counts as well
+
+## 7. Done in 0.4.5
+- [x] The first start fills the screen, and a smaller window never reaches below the edge of the screen
+- [x] About window: version, copyright, licence, and the people whose work is in the program
+- [x] Updates: check on GitHub, download, compare with the published checksum, replace, and start again with the same clouds. Only when asked, or once a day if that is switched on
+- [x] Closing a very large file no longer freezes the window: the memory is given back in the background, and the next file waits for it
+
+## 8. Done in 0.4.4
+- [x] A hint for large LAS, LAZ, E57, PLY and text files: converted to COPC they open at once, with a link to [COPC Converter](https://github.com/MustafaMohammedain/COPC-Converter)
+- [x] Damaged files can no longer end the program. Three faults were found with many thousands of files that were damaged on purpose, in all formats: an endless loop and huge memory requests in the LAZ library, and impossible point distances in COPC files. The corrected library is in `vendor/laz`
+
+## 9. Done in 0.4.3
+- [x] Even movement: the program keeps the beat of the screen. Before, some drivers took three pictures at once and then none for 50 ms
+- [x] Only as many points as the picture can show, worked out from their real distance: two to four times fewer to read, with nearly the same look
+- [x] Network drives are read with several requests at once, and slow lines are not crowded, so that a new view begins to load sooner
+- [x] The time for closing gaps and for the light counts, too, when the points of a movement are chosen
+- [x] Less memory of the graphics card is taken in reserve
+- [x] The speed of loading in the statistics, and a hint when the camera looks past the cloud
+
+## 10. Done in 0.4.2
 - [x] A question before too many ordinary LAS and LAZ tiles are read, or more than 1 GB is downloaded
 - [x] Clumps of points in the air are hidden together with lonely points
 - [x] Files with empty colour fields are shown by height, not black
 - [x] Clouds from the web load about twice as fast, and long lists of tiles come in pieces with their progress
 
-## 7. Done in 0.4.1
+## 11. Done in 0.4.1
 - [x] Coarse picture and large balls while panning and zooming
 - [x] Balloons in strings of points in the air
 - [x] Dark, patchy picture while moving at small point sizes

@@ -193,6 +193,11 @@ pub struct DecodedNode {
     /// Distance in its densest tenth. Points of coarser nodes among them are drawn with this one, or a dense pipe on
     /// thinly scanned ground would be covered by points as large as those of the ground.
     pub fine_gap: f32,
+    /// The distance that counts in each octant: `gap`, or a larger one where a good part of the ground is thinner. Most
+    /// points can lie on a dense strip that covers hardly anything. As large as the octant where there are no points.
+    pub gaps: [f32; 8],
+    /// Which eighths of each octant hold points, one bit each. The file's list says which of them have finer nodes.
+    pub parts: [u8; 8],
     pub has_rgb: bool,
     /// Points per classification code, only the codes that occur.
     pub classes: Vec<(u8, u32)>,
@@ -222,6 +227,8 @@ impl DecodedNode {
             bounds: Aabb::empty(),
             gap: 0.0,
             fine_gap: 0.0,
+            gaps: [cube.max_extent() as f32 * 0.5; 8],
+            parts: [0; 8],
             has_rgb: false,
             classes: Vec::new(),
             octants: [0; 8],
@@ -272,6 +279,10 @@ impl DecodedNode {
         }
         let mut node = Self::from_packed(key, frame.min, size, has_rgb, spacing, points, false);
         node.aligned = aligned;
+        if !aligned {
+            // its eighths are not those of the octree, so nothing can be said about them
+            node.parts = [u8::MAX; 8];
+        }
         node
     }
 
@@ -289,8 +300,11 @@ impl DecodedNode {
             sort_along_curve(&mut points);
         }
         let limit = if spacing.is_finite() && spacing > 0.0 { (spacing / size) as f32 * 1.5 } else { 1.0 };
-        let (gap, fine_gap) = measure_gaps(&mut points, limit.min(1.0));
-        mark_single(&mut points, gap, limit.min(1.0));
+        // a file can promise anything, also points that are closer together than positions can be told apart
+        let limit = limit.clamp(4.0 / QUANT_STEPS as f32, 1.0);
+        let (gap, fine_gap) = measure_gaps(&mut points, limit);
+        mark_single(&mut points, gap, limit);
+        let gaps = octant_gaps(&points, gap, if spacing.is_finite() && spacing > 0.0 { (spacing / size) as f32 } else { 1.0 }).map(|g| g * size as f32);
         let (gap, fine_gap) = (gap * size as f32, fine_gap * size as f32);
 
         let mut lo = [u32::MAX; 3];
@@ -317,16 +331,19 @@ impl DecodedNode {
 
         let mut histogram = [0u32; 256];
         let mut octants = [0u32; 8];
+        let mut parts = [0u8; 8];
         for p in &points {
             histogram[p.class() as usize] += 1;
-            octants[octant(p.q())] += 1;
+            let o = octant(p.q());
+            octants[o] += 1;
+            parts[o] |= 1 << octant(p.q().map(|v| v << 1));
         }
         let few = match octants.iter().any(|n| (1..FEW).contains(n)) {
             true => points.iter().map(|p| p.q()).filter(|q| octants[octant(*q)] < FEW).collect(),
             false => Vec::new(),
         };
         let classes = (0u16..256).filter(|&c| histogram[c as usize] > 0).map(|c| (c as u8, histogram[c as usize])).collect();
-        Self { key, origin, size, points, blocks, bounds, gap, fine_gap, has_rgb, classes, octants, few, aligned: true }
+        Self { key, origin, size, points, blocks, bounds, gap, fine_gap, gaps, parts, has_rgb, classes, octants, few, aligned: true }
     }
 }
 
@@ -494,6 +511,76 @@ fn measure_gaps(points: &mut [PackedPoint], limit: f32) -> (f32, f32) {
     (typical, share(0.9).max(typical / 8.0))
 }
 
+/// See `DecodedNode::gaps`, as fractions of the node. `usual` is the distance that half of the points have, and `promised`
+/// the largest one that the format allows.
+///
+/// Many files don't keep that promise: their coarse nodes are a random sample of the cloud. A dense rail across thin asphalt
+/// gets nearly all points of such a node, and the few on the asphalt are much farther apart than they should be. So the
+/// ground of each octant is divided into cells, and those with too few points are thin.
+fn octant_gaps(points: &[PackedPoint], usual: f32, promised: f32) -> [f32; 8] {
+    /// Points at random have different distances as well. From this many times the usual one on, ground is thin.
+    const THIN: f32 = 2.5;
+    /// Share of the ground that may be thin without counting.
+    const PART: f32 = 0.05;
+    /// Cells along an octant.
+    const GRID: usize = 16;
+    const CELL: f32 = 0.5 / GRID as f32;
+    let shift = QUANT_BITS - 1 - GRID.ilog2();
+    let (mut low, mut high) = ([[u32::MAX; 3]; 8], [[0u32; 3]; 8]);
+    for p in points {
+        let q = p.q();
+        let o = octant(q);
+        for a in 0..3 {
+            low[o][a] = low[o][a].min(q[a]);
+            high[o][a] = high[o][a].max(q[a]);
+        }
+    }
+    // looked at from the side on which the points take up the most room
+    let flat: [usize; 8] = std::array::from_fn(|o| (0..3).min_by_key(|&a| (high[o][a].saturating_sub(low[o][a]), 2 - a)).unwrap_or(2));
+    let mut cells = [[0u32; GRID * GRID]; 8];
+    for p in points {
+        let q = p.q();
+        let o = octant(q);
+        let at = |a: usize| (q[a] >> shift) as usize % GRID;
+        cells[o][at((flat[o] + 1) % 3) + at((flat[o] + 2) % 3) * GRID] += 1;
+    }
+    // with more points than this, a cell is as dense as usual
+    let enough = (CELL / (usual * THIN)).powi(2);
+    cells.map(|cells| {
+        let used = cells.iter().filter(|n| **n > 0).count();
+        if used == 0 {
+            // whatever is there, it is only in finer nodes
+            return 0.5;
+        }
+        // Beside dense ground, a cell can have few points because the ground ends in it, or leaves the octant.
+        let open = |x: usize, y: usize| {
+            let around = |v: usize| v.saturating_sub(1)..=(v + 1).min(GRID - 1);
+            around(y).all(|y| around(x).all(|x| cells[x + y * GRID] as f32 <= enough))
+        };
+        let (mut thin, mut points, mut free) = (0, 0, [0usize; GRID]);
+        let mut rows = [(GRID, 0); GRID];
+        for y in 0..GRID {
+            for x in (0..GRID).filter(|&x| open(x, y)) {
+                free[y] += 1;
+                let n = cells[x + y * GRID];
+                if n > 0 {
+                    (thin, points) = (thin + 1, points + n);
+                    rows[y] = (rows[y].0.min(x), rows[y].1.max(x));
+                }
+            }
+        }
+        if thin == 0 || (thin as f32) < used as f32 * PART {
+            return usual.min(promised);
+        }
+        // the open ground between the first and the last row with points on it
+        let mut with = (0..GRID).filter(|&y| rows[y].0 <= rows[y].1);
+        let first = with.next().unwrap_or(0);
+        let last = with.last().unwrap_or(first);
+        let ground: usize = free[first..=last].iter().sum();
+        (CELL * (ground.max(thin) as f32 / points as f32).sqrt()).max(usual * THIN)
+    })
+}
+
 /// Finds points that stand by themselves or with a few others, such as the top of a lamp post. A point is drawn as large
 /// as the space around it, so that surfaces look closed. These have much space, but there is nothing to close: they would
 /// only be the largest points of the picture.
@@ -641,6 +728,41 @@ mod tests {
         assert!((0.025..0.08).contains(&median(14).1));
     }
 
+    /// A block with a dense strip is not dense everywhere, although most of its points say so.
+    #[test]
+    fn thin_ground_beside_a_dense_strip_is_noticed() {
+        let mut seed = 5;
+        let cube = Aabb::cube(DVec3::ZERO, 40.0);
+        let mut raw = Vec::new();
+        let mut add = |n: usize, from: (f64, f64), to: (f64, f64)| {
+            for _ in 0..n {
+                let (x, y) = (from.0 + random(&mut seed) * (to.0 - from.0), from.1 + random(&mut seed) * (to.1 - from.1));
+                raw.push(RawPoint { pos: DVec3::new(x, y, 5.0 + random(&mut seed) * 0.02), attrs: Attrs::default() });
+            }
+        };
+        // one octant with a strip of 900 points per m2 on ground with 9, one with 900 everywhere, one with 9, one empty
+        add(36_000, (0.0, 0.0), (2.0, 20.0));
+        add(3_240, (2.0, 0.0), (20.0, 20.0));
+        add(360_000, (20.0, 0.0), (40.0, 19.9));
+        add(3_600, (0.0, 20.0), (19.9, 40.0));
+        let node = DecodedNode::from_raw(VoxelKey::ROOT, &cube, false, 40.0 / 128.0, &raw);
+        println!("{} {:?}", node.gap, node.gaps);
+        assert!((0.02..0.05).contains(&node.gap));
+        assert!((0.2..0.5).contains(&node.gaps[0]) && (0.2..0.5).contains(&node.gaps[2]));
+        assert_eq!((node.gaps[1], node.gaps[3]), (node.gap, 20.0));
+        assert_eq!(node.parts, [15, 15, 15, 0, 0, 0, 0, 0]);
+
+        // a random sample of a rail and of ground that is a thousand times thinner
+        let mut raw = Vec::new();
+        for i in 0..50_000 {
+            let (x, y, z) = if i % 1000 == 0 { (random(&mut seed) * 19.9, random(&mut seed) * 19.9, 5.0) } else { (random(&mut seed) * 0.3, random(&mut seed) * 19.9, 5.6) };
+            raw.push(RawPoint { pos: DVec3::new(x, y, z), attrs: Attrs::default() });
+        }
+        let node = DecodedNode::from_raw(VoxelKey::ROOT, &cube, false, 40.0 / 128.0, &raw);
+        // 50 points on 400 m2 are 2.8 m apart, whatever the format promises
+        assert!(node.gap < 0.05 && (1.5..5.0).contains(&node.gaps[0]), "{} {:?}", node.gap, node.gaps);
+    }
+
     /// A lamp post and a wire are no surface, thin ground beside something dense is one.
     #[test]
     fn single_points_are_found() {
@@ -672,6 +794,16 @@ mod tests {
             // the others have a neighbour close by
             let largest = node.points.iter().filter(|p| p.class() == 19 && !p.is_single()).map(|p| p.gap() * 50.0).fold(0.0, f32::max);
             assert!(largest < 1.9 * node.gap, "{largest} {}", node.gap);
+        }
+    }
+
+    #[test]
+    fn any_promised_distance_will_do() {
+        let cube = Aabb::cube(DVec3::ZERO, 10.0);
+        let raw: Vec<RawPoint> = (0..500).map(|i| RawPoint { pos: DVec3::new((i % 25) as f64 * 0.4, (i / 25) as f64 * 0.4, 1.0), attrs: Attrs::default() }).collect();
+        for spacing in [0.0, 1e-300, 1e-9, 1e-4, 0.08, 1e9, f64::NAN, f64::INFINITY, -1.0] {
+            let n = DecodedNode::from_raw(VoxelKey::ROOT, &cube, false, spacing, &raw);
+            assert!(n.points.len() == 500 && n.gap > 0.0 && n.gap <= 10.1, "{spacing}: {}", n.gap);
         }
     }
 }

@@ -1,7 +1,8 @@
 //! Clouds that are read completely: an octree is built for them in memory.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, RwLock, RwLockReadGuard};
+use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use glam::DVec3;
@@ -16,7 +17,7 @@ use crate::packed::{Attrs, PackedPoint, QUANT_BITS};
 use crate::system;
 
 /// Always allowed, however little memory is free.
-const MIN_POINTS: u64 = 12_000_000;
+pub const MIN_POINTS: u64 = 12_000_000;
 /// Nodes with fewer points are not divided any further.
 const LEAF_POINTS: usize = 40_000;
 /// A node keeps at most one point per cell of a grid of 128 x 128 x 128 (2^7) cells.
@@ -94,6 +95,49 @@ pub struct MemorySource {
     nodes: NodeMap<Arc<DecodedNode>>,
     /// Stored intensity to the file's own: factor and start value.
     intensity: (f64, f64),
+}
+
+/// The program is ending, and then the system takes back all memory at once.
+pub static ENDING: AtomicBool = AtomicBool::new(false);
+
+/// Closed clouds whose memory is still being given back.
+static LEAVING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// Gives memory back in the background. With many gigabytes it takes the system seconds, and the window must not wait.
+pub fn give_back(what: impl Send + 'static) {
+    if ENDING.load(Ordering::Relaxed) {
+        return std::mem::forget(what);
+    }
+    let count = |by: isize| {
+        let mut n = LEAVING.0.lock().unwrap_or_else(|e| e.into_inner());
+        *n = n.saturating_add_signed(by);
+        LEAVING.1.notify_all();
+    };
+    count(1);
+    // it is dropped in any case, if need be right here
+    let _ = std::thread::Builder::new().name("memory".into()).spawn(move || {
+        drop(what);
+        count(-1);
+    }).inspect_err(|_| count(-1));
+}
+
+/// Waits until closed clouds are out of the memory. Otherwise the next one would find less room than there is.
+pub fn wait_for_room(progress: &Progress) -> Result<()> {
+    let mut n = LEAVING.0.lock().unwrap_or_else(|e| e.into_inner());
+    if *n > 0 {
+        progress.start("Making room in the memory", 0);
+    }
+    while *n > 0 {
+        progress.check()?;
+        n = LEAVING.1.wait_timeout(n, Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
+    }
+    Ok(())
+}
+
+impl Drop for MemorySource {
+    fn drop(&mut self) {
+        give_back(std::mem::take(&mut self.nodes));
+    }
 }
 
 impl MemorySource {
@@ -444,6 +488,28 @@ mod tests {
             file_size: 0,
             notes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_closed_cloud_leaves_the_memory_without_a_wait() {
+        /// Takes as long to go as a very large cloud.
+        struct Heavy(Arc<AtomicBool>);
+        impl Drop for Heavy {
+            fn drop(&mut self) {
+                std::thread::sleep(Duration::from_millis(400));
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let gone = Arc::new(AtomicBool::new(false));
+        let start = std::time::Instant::now();
+        give_back(Heavy(gone.clone()));
+        assert!(start.elapsed() < Duration::from_millis(200) && !gone.load(Ordering::Relaxed));
+        // who doesn't want to wait for the room doesn't have to
+        let cancelled = Progress::default();
+        cancelled.cancel();
+        assert!(wait_for_room(&cancelled).is_err());
+        wait_for_room(&Progress::default()).unwrap();
+        assert!(gone.load(Ordering::Relaxed));
     }
 
     #[test]
