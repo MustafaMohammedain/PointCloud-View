@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PointCloud View v0.4.7 | Fast Desktop Point Cloud Viewer for Windows</title>
+<meta name="description" content="Open huge COPC, Potree 2.0, LAS/LAZ, E57, PLY, PCD and text point clouds at once on Windows. Streaming octree, 16-byte GPU points, OKLab palettes, measurements, profiles and compare mode — powered by Rust and Vulkan.">
+<link rel="canonical" href="https://mustafamohammedain.github.io/PointCloud-View/">
+<meta name="theme-color" content="#0a1318">
+<meta property="og:type" content="website">
+<meta property="og:title" content="PointCloud View v0.4.7 — Desktop Point Cloud Viewer">
+<meta property="og:description" content="Stream COPC, Potree 2.0, and remote HTTPS/S3 point clouds at once with Rust, egui, and Vulkan. No Python, Conda, or extra DLLs.">
+<meta property="og:url" content="https://mustafamohammedain.github.io/PointCloud-View/">
+<meta property="og:image" content="https://mustafamohammedain.github.io/PointCloud-View/images/preview.png">
+<meta property="og:image:alt" content="PointCloud View displaying the 10.7M-point Autzen Stadium COPC dataset coloured with the Aurora height palette">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="PointCloud View v0.4.7 — Desktop Point Cloud Viewer">
+<meta name="twitter:description" content="Stream huge point clouds at once on Windows with Rust, egui, and Vulkan. 19 OKLab palettes, depth shading, profiles, notes, and compare mode.">
+<meta name="twitter:image" content="https://mustafamohammedain.github.io/PointCloud-View/images/preview.png">
+<link rel="icon" href="assets/img/logo.svg" type="image/svg+xml">
+<script>
+try {
+  const saved = localStorage.getItem("pcv-docs-theme");
+  if (["light","dark","auto"].includes(saved)) document.documentElement.dataset.theme = saved;
+} catch {}
+</script>
+<link rel="stylesheet" href="assets/css/style.css">
+</head>
+<body id="top">
+<a class="skip" href="#preview">Skip to workspace preview</a>
+
+<header>
+  <div class="wrap row head">
+    <a class="brand" href="#top" aria-label="PointCloud View home">
+      <img width="34" height="34" src="assets/img/logo.svg" alt="">
+      PointCloud View
+      <span>v0.4.7</span>
+    </a>
+    <nav aria-label="Main">
+      <a href="#start" class="exLink">Showcase</a>
+      <a href="#preview">Workspace</a>
+      <a href="#formats">Formats &amp; Palettes</a>
+      <a href="#get-started">Get started</a>
+      <a href="#guide">Guide</a>
+      <a class="secondaryNav" href="https://github.com/MustafaMohammedain/PointCloud-View" target="_blank" rel="noopener">GitHub ↗</a>
+      <div class="options" id="theme" role="group" aria-label="Colour theme">
+        <button type="button" value="light">Light</button>
+        <button type="button" value="dark">Dark</button>
+        <button type="button" value="auto">Auto</button>
+      </div>
+    </nav>
+  </div>
+</header>
+
+<main>
+<noscript><p class="wrap" style="padding:14px 0">Enable JavaScript for the interactive 3D point cloud showcase, OKLab palette gallery, and guide search. <a href="#get-started">Download &amp; install instructions</a></p></noscript>
+
+<!-- Section 1: Hero + Real-Time 3D Showcase -->
+<section id="start" class="wrap">
+  <div class="hero-top">
+    <div class="hero-title-group">
+      <div class="eyebrow">Windows 64-bit desktop app &nbsp;/&nbsp; Rust + egui + wgpu (Vulkan)</div>
+      <h1>Open huge point clouds at once<em>.</em></h1>
+      <p class="hero-sub">Desktop viewer for COPC, Potree 2.0, LAS/LAZ, E57, PLY, PCD and text clouds — streaming directly from disk, <code>https://</code>, or <code>s3://</code> with no Python, Conda, or extra runtime DLLs.</p>
+    </div>
+    <div class="hero-cta">
+      <figure class="hero-mark">
+        <img src="assets/img/logo-animated.svg" width="118" height="118" alt="Animated PointCloud View logo showing a LiDAR scan converging points into a 3D bounding cube">
+        <figcaption>Stream · colour · measure · inspect</figcaption>
+      </figure>
+      <div class="actions">
+        <a href="https://github.com/MustafaMohammedain/PointCloud-View/releases/latest" class="chip primary" data-download="windows">Download for Windows <span aria-hidden="true">↓</span></a>
+        <a href="#formats" class="chip">Formats &amp; palettes <span aria-hidden="true">↓</span></a>
+      </div>
+      <div class="meta">Windows 10 or 11 (64-bit) &nbsp;·&nbsp; Vulkan GPU<span data-size="windows"></span></div>
+      <div class="meta">Open source (GPL-3.0-or-later) &nbsp;·&nbsp; Zero runtime dependencies</div>
+    </div>
+  </div>
+
+  <div class="showcase" id="showcase" tabindex="0" aria-roledescription="carousel" aria-label="PointCloud View interactive capabilities">
+    <div class="slide-bar">
+      <div class="slide-pills" id="slidePills" role="tablist" aria-label="Capability showcase"></div>
+      <span class="slide-counter" id="slideCounter" aria-live="polite">1 / 4</span>
+    </div>
+
+    <div class="slide-stage">
+      <button type="button" class="slide-arrow" id="prevSlide" aria-label="Previous capability">‹</button>
+
+      <div class="slide-body">
+        <div class="slide-copy">
+          <div class="eyebrow" id="slideTag">01 / Instant open</div>
+          <h2 id="slideTitle">Streaming octree, whatever the size</h2>
+          <p id="slideDesc">Only the header and first octree page are read before the window appears. Background threads decode the nodes nearest your camera first.</p>
+          <div class="slide-chips" id="slideChips"></div>
+          <div class="slide-footer-cta">
+            <a href="#preview" class="chip small" id="slideAction">Explore workspace ↓</a>
+          </div>
+          <div class="slide-dots-mobile">
+            <button type="button" class="slide-arrow" id="prevSlideMobile" aria-label="Previous capability">‹</button>
+            <span class="slide-counter" id="slideMobileCounter">1 / 4</span>
+            <button type="button" class="slide-arrow" id="nextSlideMobile" aria-label="Next capability">›</button>
+          </div>
+        </div>
+
+        <figure class="mapbox" id="explore">
+          <div class="band">
+            <div class="options" id="modes" role="group" aria-label="Interactive mode"></div>
+            <div class="band-right">
+              <select id="subSelect" aria-label="Option"></select>
+              <button type="button" class="replay-btn" id="replayBtn" aria-label="Replay animation">▶ Replay</button>
+            </div>
+          </div>
+
+          <div class="stage-wrap" id="stageWrap">
+            <canvas id="stageCanvas" width="760" height="420" aria-label="Interactive 3D point cloud preview — drag to orbit"></canvas>
+            <svg id="stageSvg" viewBox="0 0 640 340" role="img" aria-label="Interactive 16-byte GPU point layout inspector" hidden></svg>
+            <div class="stage-hud" id="stageHud"></div>
+            <div class="compare-handle" id="compareHandle" role="slider" tabindex="0" aria-label="Compare split position" aria-valuemin="8" aria-valuemax="92" aria-valuenow="50" hidden></div>
+            <div class="compare-labels" id="compareLabels" hidden>
+              <span class="hud-pill">A · True colour</span>
+              <span class="hud-pill">B · Height (Aurora)</span>
+            </div>
+          </div>
+
+          <div class="stage-extras" id="stageExtras" hidden></div>
+
+          <div class="row tools">
+            <output id="detail" aria-live="polite"></output>
+            <span class="stage-hint" id="stageHint">Drag to orbit · interactive demo</span>
+          </div>
+          <figcaption class="caption" id="caption"></figcaption>
+        </figure>
+      </div>
+
+      <button type="button" class="slide-arrow" id="nextSlide" aria-label="Next capability">›</button>
+    </div>
+  </div>
+</section>
+
+<!-- Section 2: Interactive Annotated Workspace Preview -->
+<section id="preview">
+  <div class="wrap">
+    <div class="row topline">
+      <div>
+        <div class="eyebrow">Workspace spotlight</div>
+        <h2>Everything within reach, nothing in the way</h2>
+      </div>
+      <div class="tabs" id="previewTabs" role="group" aria-label="Workspace region">
+        <button type="button" data-spot="overview" aria-pressed="true">Overview</button>
+        <button type="button" data-spot="rail" aria-pressed="false">1 · Tool rail</button>
+        <button type="button" data-spot="views" aria-pressed="false">2 · View bar</button>
+        <button type="button" data-spot="panel" aria-pressed="false">3 · Colour &amp; Look</button>
+        <button type="button" data-spot="legend" aria-pressed="false">4 · Scale &amp; ramp</button>
+        <button type="button" data-spot="status" aria-pressed="false">5 · Status &amp; CRS</button>
+      </div>
+    </div>
+
+    <div class="preview-layout">
+      <div class="preview-stage" id="previewStage">
+        <img src="images/preview.png" alt="PointCloud View displaying the 10.7M-point Autzen Stadium COPC dataset coloured by height with Aurora palette">
+        <div class="spot-box" id="spotBox" aria-hidden="true"></div>
+        <button type="button" class="hotspot" data-spot="rail" aria-pressed="false" style="left:3.4%;top:26%" aria-label="Inspect left tool rail">1</button>
+        <button type="button" class="hotspot" data-spot="views" aria-pressed="false" style="left:64.6%;top:10.1%" aria-label="Inspect top-right view bar">2</button>
+        <button type="button" class="hotspot" data-spot="panel" aria-pressed="false" style="left:75.6%;top:36%" aria-label="Inspect right datasets and colour panel">3</button>
+        <button type="button" class="hotspot" data-spot="legend" aria-pressed="false" style="left:16.2%;top:88.2%" aria-label="Inspect scale bar and colour legend">4</button>
+        <button type="button" class="hotspot" data-spot="status" aria-pressed="false" style="left:50%;top:94.5%" aria-label="Inspect status bar and CRS readout">5</button>
+      </div>
+
+      <aside class="preview-card" aria-live="polite">
+        <span class="preview-tag" id="spotTag">Autzen Stadium · 10.7 M points</span>
+        <h3 id="spotTitle">Calm dark-mode workspace built for inspection</h3>
+        <p id="spotDesc">PointCloud View keeps the scene front and centre: a compact tool rail on the left, one clean panel on the right, and live detail status along the bottom.</p>
+        <ul id="spotList">
+          <li><strong>Right-click any point</strong> to measure, start a profile, add a note, clip, slice, or hide its class.</li>
+          <li><strong>Home start page</strong> brings back recent scenes with thumbnails, camera angle, colours, and measurements.</li>
+          <li><strong>Compare mode</strong> splits two open clouds side by side along a draggable divider.</li>
+        </ul>
+        <a class="chip small" href="images/preview.png" target="_blank" rel="noopener">Open full-resolution screenshot ↗</a>
+        <div class="preview-meta">Preview dataset: <code>autzen-classified.copc.laz</code> (Hobu/PDAL public test data, BSD license).</div>
+      </aside>
+    </div>
+  </div>
+</section>
+
+<!-- Section 3: Supported Formats & Interactive Palette Gallery -->
+<section id="formats" class="wrap">
+  <div class="eyebrow">Supported formats &amp; colours</div>
+  <h2>Open local files, tile folders, or cloud links</h2>
+
+  <div class="table-card">
+    <div class="scrolltable" tabindex="0">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Format</th>
+            <th scope="col">Loading</th>
+            <th scope="col">How it opens</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>COPC</strong> (<code>.copc.laz</code>)</td>
+            <td><span class="pill stream">Instant stream</span></td>
+            <td>Opens at once regardless of size. Points stream on demand while you orbit and zoom.</td>
+          </tr>
+          <tr>
+            <td><strong>Potree 2.0</strong> (folder or <code>metadata.json</code>)</td>
+            <td><span class="pill stream">Instant stream</span></td>
+            <td>Opens at once. Supports <code>DEFAULT</code>, <code>UNCOMPRESSED</code>, and <code>BROTLI</code> encodings.</td>
+          </tr>
+          <tr>
+            <td><strong>Tiles</strong> (folder or <code>.vpc</code>)</td>
+            <td><span class="pill stream">Instant / adaptive</span></td>
+            <td>Loads QGIS/PDAL <code>.vpc</code> or folders as one scene. Thousands of COPC tiles stay fluid; large plain LAS/LAZ tile sets prompt before loading.</td>
+          </tr>
+          <tr>
+            <td><strong>LAS / LAZ</strong> 1.0 to 1.4</td>
+            <td><span class="pill full">Full load</span></td>
+            <td>Reads all points when they fit in free memory; otherwise loads 1 of N and clearly indicates it in the window.</td>
+          </tr>
+          <tr>
+            <td><strong>E57</strong></td>
+            <td><span class="pill full">Full load</span></td>
+            <td>Reads all scans and places them in their scene poses.</td>
+          </tr>
+          <tr>
+            <td><strong>PLY</strong></td>
+            <td><span class="pill full">Full load</span></td>
+            <td>Text and binary PLY, including Gaussian splats rendered as points.</td>
+          </tr>
+          <tr>
+            <td><strong>PCD</strong></td>
+            <td><span class="pill full">Full load</span></td>
+            <td>Supports <code>ascii</code>, <code>binary</code>, and <code>binary_compressed</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>PTS, PTX, XYZ, TXT, CSV, ASC</strong></td>
+            <td><span class="pill full">Full load</span></td>
+            <td>Columns are detected automatically by header names or value ranges.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="callout-grid">
+    <div class="callout-card">
+      <h3>Direct HTTPS, S3 &amp; Azure streaming</h3>
+      <p>COPC files, <code>.vpc</code> catalogs, and Potree 2.0 clouds open straight from <code>https://</code> or <code>s3://</code> URLs — signed S3 and Azure links included. Only the octree bytes needed for your view are downloaded (capped at 32 concurrent requests). Non-streaming links download in full and ask first above 1 GB.</p>
+    </div>
+    <div class="callout-card">
+      <h3>Have huge plain LAS / LAZ files?</h3>
+      <p>Non-streaming formats must be read completely before anything appears. PointCloud View points you to <a href="https://github.com/MustafaMohammedain/COPC-Converter" target="_blank" rel="noopener"><strong>COPC Converter ↗</strong></a> to turn LAS and LAZ into streaming COPC files so they open instantly every time. You can toggle the hint under <em>Advanced → Suggest COPC</em>.</p>
+    </div>
+  </div>
+
+  <!-- Interactive OKLab Palette Gallery -->
+  <div id="palettes">
+    <div class="palette-head">
+      <div>
+        <div class="eyebrow">OKLab perceptual ramps</div>
+        <h2>19 built-in colour palettes</h2>
+      </div>
+      <div class="palette-controls">
+        <button type="button" class="toggle-chip" id="palReverse" aria-pressed="false">Reverse</button>
+        <button type="button" class="toggle-chip" id="palStepped" aria-pressed="false">Stepped (8)</button>
+        <button type="button" class="toggle-chip" id="palRepeat" aria-pressed="false">Repeat ×3</button>
+        <button type="button" class="chip small" id="palTry3d">Preview in 3D ↑</button>
+      </div>
+    </div>
+
+    <div class="palette-preview">
+      <div class="palette-preview-top">
+        <strong id="palActiveName">Aurora</strong>
+        <span class="palette-sub" id="palActiveMeta">Original palette · OKLab blended (8 stops) · matches src/colour.rs</span>
+      </div>
+      <div class="palette-bar" id="palPreviewBar"></div>
+    </div>
+
+    <div class="palette-group-label">PointCloud View originals (12)</div>
+    <div class="palette-grid" id="palOwnGrid"></div>
+
+    <div class="palette-group-label">Classic scientific ramps (7)</div>
+    <div class="palette-grid" id="palClassicGrid"></div>
+  </div>
+</section>
+
+<!-- Section 4: Get Started, Interactive CLI Snippet & Shortcuts -->
+<section id="get-started">
+  <div class="wrap">
+    <div class="eyebrow">Get started</div>
+    <h2>Download, update, or build from source</h2>
+
+    <div class="install-grid">
+      <article class="install-card">
+        <h3>1. Windows portable ZIP</h3>
+        <p>No installer, Python, Conda, or extra runtime DLLs required.</p>
+        <ol>
+          <li>Download <code>PointCloud-View-&lt;version&gt;-Windows.zip</code> from <a href="https://github.com/MustafaMohammedain/PointCloud-View/releases/latest" data-download="windows">Releases</a> and extract it.</li>
+          <li>Run <strong>PointCloud View.exe</strong> (requires a Vulkan GPU driver from NVIDIA, AMD, or Intel).</li>
+          <li>Optionally run <code>Create Desktop &amp; Start Menu Shortcut.cmd</code>.</li>
+        </ol>
+      </article>
+
+      <article class="install-card">
+        <h3>2. Built-in verified updates</h3>
+        <p>PointCloud View stays offline by default except for links you open.</p>
+        <ol>
+          <li>Click the <strong>ⓘ</strong> button at the top right to open About.</li>
+          <li>Choose <strong>Check for updates</strong> to query GitHub releases.</li>
+          <li><strong>Update now</strong> downloads the ZIP, verifies its SHA-256 checksum, replaces the binary in place, and restores your open clouds.</li>
+        </ol>
+      </article>
+
+      <article class="install-card">
+        <h3>3. Build from source</h3>
+        <p>Requires Rust and Visual Studio C++ Build Tools (internet only on first build).</p>
+        <ol>
+          <li>Double-click <code>Rebuild Release.cmd</code> — on PCs without Rust, it offers to download the finished release instead.</li>
+          <li>Or build manually with <code>cargo build --release</code>.</li>
+          <li>Run the offline suite with <code>cargo test --release --offline</code>.</li>
+        </ol>
+      </article>
+    </div>
+
+    <!-- Enhanced CLI / Terminal Snippet Card -->
+    <div class="terminal-card" id="cliCard">
+      <div class="terminal-top">
+        <div class="term-tabs" role="group" aria-label="Command line examples">
+          <button type="button" data-cli="open" aria-pressed="true">Open clouds</button>
+          <button type="button" data-cli="info" aria-pressed="false">Describe (--info)</button>
+          <button type="button" data-cli="stream" aria-pressed="false">Stream link</button>
+          <button type="button" data-cli="build" aria-pressed="false">Build &amp; test</button>
+        </div>
+        <button type="button" class="term-copy" id="termCopy">Copy</button>
+      </div>
+      <pre class="terminal-body" id="termBody"></pre>
+      <div class="terminal-note" id="termNote"></div>
+    </div>
+
+    <!-- Keyboard Shortcuts -->
+    <div class="keys-wrap">
+      <h3>Keyboard shortcuts</h3>
+      <div class="keys-grid">
+        <div class="keys-card">
+          <h4>Navigation</h4>
+          <div class="key-row"><div class="kbd-group"><kbd>Drag</kbd> / <kbd>R-Drag</kbd> / <kbd>Wheel</kbd></div><span>Orbit · pan · zoom to cursor</span></div>
+          <div class="key-row"><div class="kbd-group"><kbd>Click</kbd> / <kbd>R-Click</kbd></div><span>Inspect point · context actions</span></div>
+          <div class="key-row"><div class="kbd-group"><kbd>Double-click</kbd></div><span>Centre view on point</span></div>
+          <div class="key-row"><div class="kbd-group"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> <kbd>Q</kbd><kbd>E</kbd> + <kbd>Shift</kbd></div><span>Walk, down/up (faster with Shift)</span></div>
+        </div>
+        <div class="keys-card">
+          <h4>Tools</h4>
+          <div class="key-row"><div class="kbd-group"><kbd>V</kbd> / <kbd>M</kbd> / <kbd>P</kbd> / <kbd>N</kbd></div><span>Move · Measure · Profile · Note</span></div>
+          <div class="key-row"><div class="kbd-group"><kbd>H</kbd> / <kbd>C</kbd></div><span>Height slice · Clipping box</span></div>
+          <div class="key-row"><div class="kbd-group"><kbd>X</kbd> / <kbd>G</kbd></div><span>Look through · Go to coordinates</span></div>
+          <div class="key-row"><div class="kbd-group"><kbd>Alt</kbd> + visibility</div><span>Isolate single dataset</span></div>
+        </div>
+        <div class="keys-card">
+          <h4>Camera &amp; views</h4>
+          <div class="key-row"><div class="kbd-group"><kbd>F</kbd></div><span>Fit everything in view</span></div>
+          <div class="key-row"><div class="kbd-group"><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></div><span>Plan · Front · Side view</span></div>
+          <div class="key-row"><div class="kbd-group"><kbd>O</kbd></div><span>Toggle parallel (ortho) view</span></div>
+          <div class="key-row"><div class="kbd-group"><kbd>Space</kbd> / <kbd>F11</kbd></div><span>Viewport only · Full screen</span></div>
+        </div>
+        <div class="keys-card">
+          <h4>Files &amp; window</h4>
+          <div class="key-row"><div class="kbd-group"><kbd>Ctrl</kbd>+<kbd>O</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd></div><span>Open files · Add to scene</span></div>
+          <div class="key-row"><div class="kbd-group"><kbd>Ctrl</kbd>+<kbd>L</kbd></div><span>Open HTTPS / S3 link</span></div>
+          <div class="key-row"><div class="kbd-group"><kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>Z</kbd></div><span>Save 2× PNG · Undo removal</span></div>
+          <div class="key-row"><div class="kbd-group"><kbd>Home</kbd> / <kbd>\</kbd> / <kbd>F1</kbd> / <kbd>Esc</kbd></div><span>Start page · Panel · Keys · Back</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Section 5: Searchable Guide & FAQ -->
+<section id="guide" class="wrap">
+  <div class="row topline">
+    <div>
+      <div class="eyebrow">Reference &amp; FAQ</div>
+      <h2>How it works &amp; common questions</h2>
+    </div>
+    <label id="search"><span>Find a topic</span><input type="search" placeholder="Try octree, UTM, S3, profile or notes" id="filter" autocomplete="off"></label>
+  </div>
+  <div id="matches" role="status" aria-live="polite"></div>
+
+  <div class="topics">
+    <details class="topic" id="why-fast" open>
+      <summary>Why PointCloud View is fast</summary>
+      <div class="info">
+        <ol>
+          <li><strong>Streaming octree:</strong> Only the header and first octree page are read before the window shows something. Background threads decode the most important nodes first (<code>src/stream.rs</code>, <code>src/lod.rs</code>).</li>
+          <li><strong>Small, exact points:</strong> Every point takes <strong>16 bytes</strong> on the GPU with <strong>21 bits per axis</strong> inside its octree node (2,097,152 steps — ~1.4 mm on a 3 km root), eliminating UTM jitter (<code>src/packed.rs</code>).</li>
+          <li><strong>Dots before discs:</strong> Where neighbouring points are no farther apart than a pixel, the renderer draws plain dots several times faster than discs (<code>src/renderer/</code>).</li>
+          <li><strong>One shared budget:</strong> Nodes across all open datasets compete for the same point budget, so detail goes exactly where you are looking (<code>src/world.rs</code>).</li>
+          <li><strong>Zero redundant draws:</strong> At rest the last rendered frame is reused. Colours, classes, height slices, and clipping boxes run directly on the GPU.</li>
+        </ol>
+      </div>
+    </details>
+
+    <details class="topic" id="detail-modes">
+      <summary>Adaptive detail: Automatic, Highest, and My own</summary>
+      <div class="info">
+        <ul>
+          <li><strong>Automatic:</strong> Targets a point for every pixel. Point and memory limits adapt to your GPU, system RAM, dataset size, and source speed (disk, network, or memory).</li>
+          <li><strong>Highest:</strong> Renders finer than screen resolution for high-detail inspection and screenshots (movement may be slower).</li>
+          <li><strong>My own:</strong> Unlocks manual sliders under <em>Advanced</em> for maximum points at once, finest spacing, and memory budget.</li>
+        </ul>
+        <p>The frame clock times your graphics card continuously. While moving, it keeps navigation smooth without dropping small structures; at rest it refines in steps until the status bar shows <strong>Full detail</strong> (or <strong>Simplified</strong> when capped).</p>
+      </div>
+    </details>
+
+    <details class="topic" id="multi-dataset">
+      <summary>Working with several datasets &amp; Compare mode</summary>
+      <div class="info">
+        <p>Use <strong>Add</strong> (or drag and drop files) to view multiple clouds together in the same coordinates. Each cloud has its own row with show/hide (<code>Alt</code> isolates it), metadata (<code>i</code>), fly-to, and remove controls.</p>
+        <ul>
+          <li>Colour by <strong>Dataset</strong> to distinguish overlapping surveys immediately.</li>
+          <li><strong>Compare</strong> places two datasets on opposite sides of a draggable split line.</li>
+          <li>If two clouds declare different coordinate systems, the window alerts you automatically.</li>
+        </ul>
+      </div>
+    </details>
+
+    <details class="topic" id="tools-notes">
+      <summary>Measurements, profiles, fly-along &amp; inspection notes</summary>
+      <div class="info">
+        <ul>
+          <li><strong>Measure (<code>M</code>):</strong> 3D distance (with horizontal, vertical, and slope), multi-segment path, area (horizontal &amp; in-plane for walls/roofs), and 3-point circle diameter for pipes or tanks. Copy results straight into a spreadsheet.</li>
+          <li><strong>Profile (<code>P</code>):</strong> Cross-section between two points or along a measured path including bends; clicking the chart flies to that exact location.</li>
+          <li><strong>Fly along:</strong> Travels smoothly along a measured line with speed and position readouts synced to the profile chart.</li>
+          <li><strong>Notes (<code>N</code>):</strong> Saves titled notes and optional views automatically to <code>&lt;name&gt;.inspection.json</code> beside the cloud (or <code>Documents\PointCloud View</code> for links and read-only folders).</li>
+        </ul>
+      </div>
+    </details>
+
+    <details class="topic" id="remote-links">
+      <summary>Opening remote HTTPS, S3 &amp; Azure links</summary>
+      <div class="info">
+        <p>Press <code>Ctrl+L</code> or pass a URL on the command line. <strong>COPC</strong>, <strong>.vpc</strong>, and <strong>Potree 2.0</strong> clouds stream directly via HTTP range requests — including signed S3 and Azure URLs — using at most 32 concurrent requests.</p>
+        <p>Non-streaming formats (such as plain LAS/LAZ, E57, PLY, PCD) must be downloaded completely before opening; above <strong>1 GB</strong>, PointCloud View asks for confirmation first.</p>
+      </div>
+    </details>
+
+    <details class="topic" id="cli-settings">
+      <summary>Command line, settings location &amp; system requirements</summary>
+      <div class="info">
+        <ul>
+          <li><strong>OS:</strong> Windows 10 or 11 (64-bit).</li>
+          <li><strong>Graphics:</strong> GPU with a Vulkan driver (included in current NVIDIA, AMD, and Intel drivers).</li>
+          <li><strong>Settings &amp; history:</strong> Saved under <code>%APPDATA%\PointCloudView</code> (preferences, recent scenes, and start-page thumbnails).</li>
+          <li><strong>Screenshots:</strong> <code>Ctrl+S</code> saves the current view as a PNG at 2× screen resolution.</li>
+          <li><strong>Look for updates:</strong> Optional daily check in About (off by default).</li>
+        </ul>
+      </div>
+    </details>
+  </div>
+</section>
+</main>
+
+<footer class="wrap foot">
+  <span>© 2026 Mustafa Mohammedain &nbsp;·&nbsp; PointCloud View v0.4.7 &nbsp;·&nbsp; <a href="https://github.com/MustafaMohammedain/PointCloud-View/blob/main/LICENSE" target="_blank" rel="noopener">GNU GPL-3.0-or-later ↗</a><a href="https://github.com/MustafaMohammedain/PointCloud-View/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener">Third-party notices ↗</a></span>
+  <span><a href="https://github.com/MustafaMohammedain/PointCloud-View/releases/latest" target="_blank" rel="noopener">Releases ↗</a><a href="https://github.com/MustafaMohammedain/PointCloud-View/issues" target="_blank" rel="noopener">Issues ↗</a><a href="https://github.com/MustafaMohammedain/COPC-Converter" target="_blank" rel="noopener">COPC Converter ↗</a><a href="#top">Back to top ↑</a></span>
+  <div class="attr">Preview depicts the Autzen Stadium COPC dataset from Hobu/PDAL public test data (BSD license; not redistributed in this repository). Bundled fonts: Outfit &amp; Geist Mono (SIL OFL 1.1).</div>
+</footer>
+
+<script src="assets/js/main.js"></script>
+</body>
+</html>
