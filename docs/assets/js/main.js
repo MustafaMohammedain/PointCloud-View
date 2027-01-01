@@ -1378,11 +1378,16 @@ function syncTheme() {
 fetch('https://api.github.com/repos/MustafaMohammedain/PointCloud-View/releases/latest')
   .then(r => r.ok ? r.json() : Promise.reject(r.status))
   .then(release => {
-    const asset = Array.isArray(release.assets) && release.assets.find(a => /-windows\.zip$/i.test(a.name));
-    if (!asset) return;
-    all('[data-download="windows"]').forEach(a => { a.href = asset.browser_download_url; });
-    const mb = asset.size / 1048576;
-    const sizeText = mb < 10 ? mb.toFixed(1) + ' MB' : Math.round(mb) + ' MB';
+    const assets = Array.isArray(release.assets) ? release.assets : [];
+    const exeAsset = assets.find(a => /\.exe$/i.test(a.name));
+    const zipAsset = assets.find(a => /-windows\.zip$/i.test(a.name));
+    const primary = exeAsset || zipAsset;
+    if (!primary) return;
+    all('[data-download="windows"]').forEach(a => { a.href = primary.browser_download_url; });
+    if (zipAsset) {
+      all('[data-download="zip"]').forEach(a => { a.href = zipAsset.browser_download_url; });
+    }
+    const sizeText = (primary.size / 1048576).toFixed(1) + ' MB';
     const tag = release.tag_name ? ` \u00a0·\u00a0 ${release.tag_name}` : '';
     all('[data-size="windows"]').forEach(s => { s.textContent = `${tag} \u00a0·\u00a0 ${sizeText}`; });
   })

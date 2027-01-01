@@ -29,18 +29,17 @@
   <a href="https://mustafamohammedain.github.io/PointCloud-View/#start">3D octree &amp; OKLab demo</a> ·
   <a href="https://mustafamohammedain.github.io/PointCloud-View/#preview">Workspace tour</a> ·
   <a href="https://mustafamohammedain.github.io/PointCloud-View/#palettes">19 colour palettes</a> ·
-  <a href="https://github.com/MustafaMohammedain/PointCloud-View/releases/latest">Download for Windows ↓</a>
+  <a href="https://github.com/MustafaMohammedain/PointCloud-View/releases/latest/download/PointCloud-View.exe">Download for Windows ↓</a>
 </p>
 
 ## Get started
 
 **Windows 10 / 11 (64-bit):**
 
-1. Download **`PointCloud-View-<version>-Windows.zip`** from **[Releases](https://github.com/MustafaMohammedain/PointCloud-View/releases/latest)** and extract it.
-2. Run **`PointCloud View.exe`** (optionally run `Create Desktop & Start Menu Shortcut.cmd` to add shortcuts).
-3. Requires a graphics card with a Vulkan driver (included in current NVIDIA, AMD, and Intel drivers).
+1. Download **`PointCloud-View.exe`** directly from **[Releases](https://github.com/MustafaMohammedain/PointCloud-View/releases/latest/download/PointCloud-View.exe)** — no installer or extraction needed.
+2. Double-click to run (requires a graphics card with a Vulkan driver, included in current NVIDIA, AMD, and Intel drivers).
 
-No Python, Conda, or extra runtime DLLs are needed.
+No Python, Conda, or extra runtime DLLs are needed. Prefer the optional `Create Desktop & Start Menu Shortcut.cmd` script and bundled docs? Grab **`PointCloud-View-<version>-Windows.zip`** from [Releases](https://github.com/MustafaMohammedain/PointCloud-View/releases/latest).
 
 > **Took "Code → Download ZIP" instead?** That is the source code, without the program. Get the file from [Releases](https://github.com/MustafaMohammedain/PointCloud-View/releases/latest), or double-click `Rebuild Release.cmd`: on a computer without Rust, it offers to download the finished program.
 
