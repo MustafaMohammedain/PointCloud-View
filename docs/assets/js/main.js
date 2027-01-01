@@ -62,23 +62,36 @@ function oklabToRgb(L, a, b) {
 }
 
 const lutCache = new Map();
+const flatLutCache = new Map();
 function getRampLut(id) {
   if (lutCache.has(id)) return lutCache.get(id);
   const ramp = RAMPS.find(r => r.id === id) || RAMPS[0];
   const pts = ramp.stops.map(hexToOklab);
   const lut = new Array(256);
+  const rArr = new Uint8Array(256);
+  const gArr = new Uint8Array(256);
+  const bArr = new Uint8Array(256);
   for (let i = 0; i < 256; i++) {
     const v = (i / 255) * (pts.length - 1);
     const k = Math.min(pts.length - 2, Math.floor(v));
     const f = v - k;
-    lut[i] = oklabToRgb(
+    const rgb = oklabToRgb(
       pts[k][0] + (pts[k + 1][0] - pts[k][0]) * f,
       pts[k][1] + (pts[k + 1][1] - pts[k][1]) * f,
       pts[k][2] + (pts[k + 1][2] - pts[k][2]) * f
     );
+    lut[i] = rgb;
+    rArr[i] = rgb[0];
+    gArr[i] = rgb[1];
+    bArr[i] = rgb[2];
   }
   lutCache.set(id, lut);
+  flatLutCache.set(id, { r: rArr, g: gArr, b: bArr });
   return lut;
+}
+function getFlatLut(id) {
+  if (!flatLutCache.has(id)) getRampLut(id);
+  return flatLutCache.get(id);
 }
 function sampleRamp(id, t, opts) {
   let u = Math.max(0, Math.min(1, t));
@@ -111,7 +124,7 @@ function rampCssGradient(id, opts) {
 }
 
 /* --------------------------------------------------------------------------
- * Seeded procedural 3D point cloud (stadium bowl, terrain, trees, road, noise)
+ * Dense ~55,000-point Autzen-inspired LiDAR scene in flat TypedArrays
  * -------------------------------------------------------------------------- */
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -123,107 +136,281 @@ function mulberry32(seed) {
   };
 }
 
-function buildPointCloud() {
+function buildDensePointCloud() {
   const rand = mulberry32(20260407);
-  const pts = [];
-  const groundZ = (x, y) => {
-    const ridge = Math.sin(x * 1.4 + 0.6) * Math.cos(y * 1.15 - 0.3) * 0.14;
-    const slope = -0.05 * x + 0.04 * y;
-    const river = -0.18 * Math.exp(-Math.pow((y + 0.82 - 0.12 * Math.sin(x * 2.1)) / 0.2, 2));
-    return ridge + slope + river;
+  const MAX_PTS = 58000;
+  const x = new Float32Array(MAX_PTS);
+  const y = new Float32Array(MAX_PTS);
+  const z = new Float32Array(MAX_PTS);
+  const zt = new Float32Array(MAX_PTS);
+  const relief = new Float32Array(MAX_PTS);
+  const cr = new Uint8Array(MAX_PTS);
+  const cg = new Uint8Array(MAX_PTS);
+  const cb = new Uint8Array(MAX_PTS);
+  const level = new Uint8Array(MAX_PTS);
+  const noise = new Uint8Array(MAX_PTS);
+  const kind = new Uint8Array(MAX_PTS); // 0=ground, 1=water, 2=road, 3=stadium, 4=building, 5=tree, 6=noise
+  let n = 0;
+
+  const push = (px, py, pz, r, g, b, lvl, knd, rel, ns) => {
+    if (n >= MAX_PTS) return;
+    x[n] = px; y[n] = py; z[n] = pz;
+    cr[n] = Math.max(0, Math.min(255, r));
+    cg[n] = Math.max(0, Math.min(255, g));
+    cb[n] = Math.max(0, Math.min(255, b));
+    level[n] = lvl;
+    kind[n] = knd;
+    relief[n] = rel;
+    noise[n] = ns ? 1 : 0;
+    n++;
   };
 
-  // Terrain grid with subtle jitter
-  for (let i = 0; i < 2600; i++) {
-    const x = (rand() * 2 - 1) * 1.25;
-    const y = (rand() * 2 - 1) * 1.08;
-    const z = groundZ(x, y) + (rand() - 0.5) * 0.015;
-    const isWater = y < -0.68 + 0.12 * Math.sin(x * 2.1);
-    const isRoad = Math.abs(y - (0.34 * x + 0.42)) < 0.055;
-    const rgb = isWater
-      ? [34 + rand() * 14, 78 + rand() * 22, 118 + rand() * 24]
-      : isRoad
-        ? [102 + rand() * 18, 108 + rand() * 18, 116 + rand() * 16]
-        : [72 + rand() * 28, 116 + rand() * 34, 62 + rand() * 22];
-    const level = i % 5 === 0 ? 0 : i % 3 === 0 ? 1 : i % 2 === 0 ? 2 : 3;
-    pts.push({ x, y, z, rgb, noise: false, level, kind: isWater ? 'water' : isRoad ? 'road' : 'ground' });
+  // Terrain surface matching Autzen Stadium river valley & terraced plaza
+  const stCx = 0.04, stCy = -0.02;
+  const groundZ = (px, py) => {
+    const rolling = Math.sin(px * 1.35 + 0.5) * Math.cos(py * 1.15 - 0.25) * 0.075
+      + Math.sin(px * 2.6 - py * 1.8) * 0.025;
+    // Gently flatten around the stadium campus plaza
+    const ds = Math.hypot((px - stCx) * 0.85, py - stCy);
+    const flatW = Math.exp(-ds * ds * 3.1);
+    let h = rolling * (1 - flatW * 0.82) + 0.03 * py - 0.015 * px;
+    // Smooth river channel sweeping along the front-left/bottom edge
+    const riverCenter = -0.84 + 0.13 * Math.sin(px * 2.0 + 0.4);
+    const dRiver = Math.abs(py - riverCenter);
+    if (dRiver < 0.29) {
+      const t = 1 - dRiver / 0.29;
+      h -= 0.11 * t * t * (3 - 2 * t);
+    }
+    return h;
+  };
+
+  // Deterministic sun relief from finite difference
+  const sunRelief = (px, py) => {
+    const e = 0.035;
+    const dzdx = (groundZ(px + e, py) - groundZ(px - e, py)) / (2 * e);
+    const dzdy = (groundZ(px, py + e) - groundZ(px, py - e)) / (2 * e);
+    const dot = (-dzdx * 0.55 - dzdy * 0.42 + 0.72) / Math.hypot(dzdx, dzdy, 1);
+    return Math.max(0.68, Math.min(1.22, 0.56 + dot * 0.68));
+  };
+
+  // 1. Continuous structured terrain grid (175 x 160 = 28,000 pts)
+  const gx = 175, gy = 160;
+  for (let iy = 0; iy < gy; iy++) {
+    for (let ix = 0; ix < gx; ix++) {
+      const px = -1.24 + (ix + (rand() - 0.5) * 0.85) * (2.48 / gx);
+      const py = -1.14 + (iy + (rand() - 0.5) * 0.85) * (2.28 / gy);
+      const pz = groundZ(px, py) + (rand() - 0.5) * 0.006;
+
+      const riverCenter = -0.84 + 0.13 * Math.sin(px * 2.0 + 0.4);
+      const isWater = Math.abs(py - riverCenter) < 0.16;
+      const roadLine = 0.32 * px + 0.54;
+      const road2 = -0.52 * px + 0.08;
+      const isRoad = !isWater && (Math.abs(py - roadLine) < 0.048 || (py < -0.25 && Math.abs(px + 0.78) < 0.036) || (py > 0.36 && Math.abs(py - road2) < 0.034));
+      const parkingDist = Math.hypot((px + 0.55) * 0.8, py - 0.04);
+      const isPlaza = !isWater && (parkingDist < 0.36 || Math.hypot((px - stCx) * 0.85, py - stCy) < 0.55);
+
+      // Progressive LOD density (even grid for L0/L1, fuller around center for L2/L3)
+      const lvl = ((ix & 3) === 0 && (iy & 3) === 0) ? 0
+        : ((ix & 1) === 0 && (iy & 1) === 0) ? 1
+        : (((ix + iy) & 1) === 0) ? 2 : 3;
+
+      const rel = isWater ? 0.94 : sunRelief(px, py);
+      if (isWater) {
+        push(px, py, groundZ(px, riverCenter) + 0.008, 28 + rand() * 14, 68 + rand() * 20, 112 + rand() * 24, lvl, 1, rel, false);
+      } else if (isRoad) {
+        push(px, py, pz + 0.006, 98 + rand() * 18, 104 + rand() * 18, 112 + rand() * 16, lvl, 2, rel, false);
+      } else if (isPlaza) {
+        push(px, py, pz + 0.003, 122 + rand() * 24, 126 + rand() * 20, 124 + rand() * 18, lvl, 0, rel, false);
+      } else {
+        const gVar = rand();
+        push(px, py, pz, 62 + gVar * 26, 108 + gVar * 34, 58 + gVar * 20, lvl, 0, rel, false);
+      }
+    }
   }
 
-  // Stadium bowl & roof (center at 0.08, -0.04)
-  const cx = 0.08, cy = -0.04;
-  for (let i = 0; i < 950; i++) {
+  // 2. Wide, realistic oval stadium (Autzen-inspired proportions, ~7,600 pts)
+  const stBase = groundZ(stCx, stCy);
+  const stRot = -0.14;
+  const crS = Math.cos(stRot), srS = Math.sin(stRot);
+  const toWorld = (lx, ly, lz) => [stCx + lx * crS - ly * srS, stCy + lx * srS + ly * crS, stBase + lz];
+
+  // Turf field
+  for (let i = 0; i < 1200; i++) {
+    const lx = (rand() * 2 - 1) * 0.21;
+    const ly = (rand() * 2 - 1) * 0.115;
+    if ((lx * lx) / (0.21 * 0.21) + (ly * ly) / (0.115 * 0.115) > 1) continue;
+    const stripe = (Math.floor((lx + 0.21) / 0.042) & 1) === 0 ? 12 : -8;
+    const [px, py, pz] = toWorld(lx, ly, 0.012);
+    const lvl = i % 10 === 0 ? 0 : i % 4 === 0 ? 1 : i % 2 === 0 ? 2 : 3;
+    push(px, py, pz, 38 + rand() * 12, 138 + stripe + rand() * 18, 66 + rand() * 14, lvl, 3, 1.0, false);
+  }
+  // Stepped oval seating bowl (gentle realistic height 0.02..0.18)
+  for (let i = 0; i < 4000; i++) {
     const ang = rand() * Math.PI * 2;
-    const ring = rand();
-    const rx = 0.22 + ring * 0.2;
-    const ry = 0.15 + ring * 0.13;
-    const x = cx + Math.cos(ang) * rx;
-    const y = cy + Math.sin(ang) * ry;
-    const base = groundZ(cx, cy);
-    let z, rgb;
-    if (ring < 0.22) {
-      // turf field
-      z = base + 0.02;
-      rgb = [46 + rand() * 16, 152 + rand() * 24, 76 + rand() * 18];
-    } else if (ring < 0.78) {
-      // tiered seating bowl
-      z = base + 0.04 + (ring - 0.22) * 0.46;
-      rgb = [182 + rand() * 26, 178 + rand() * 24, 170 + rand() * 22];
-    } else {
-      // overhang canopy / rim
-      const canopy = Math.sin(ang) > -0.15;
-      z = base + (canopy ? 0.36 + (rand() - 0.5) * 0.02 : 0.29);
-      rgb = canopy ? [216 + rand() * 22, 224 + rand() * 18, 232 + rand() * 16] : [152, 160, 168];
+    const ring = Math.pow(rand(), 0.72);
+    const rx = 0.20 + ring * 0.19;
+    const ry = 0.115 + ring * 0.145;
+    const tierH = 0.02 + Math.floor(ring * 10) * 0.016;
+    const [px, py, pz] = toWorld(Math.cos(ang) * rx, Math.sin(ang) * ry, tierH);
+    const sun = 0.85 + Math.cos(ang - 1.1) * 0.18;
+    const lvl = i % 12 === 0 ? 0 : i % 4 === 0 ? 1 : i % 2 === 0 ? 2 : 3;
+    push(px, py, pz, 170 + rand() * 30, 166 + rand() * 28, 158 + rand() * 24, lvl, 3, sun, false);
+  }
+  // Two iconic curved grandstand canopies (north & south)
+  for (let side = -1; side <= 1; side += 2) {
+    for (let i = 0; i < 1100; i++) {
+      const ang = (side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5) + (rand() - 0.5) * 1.45;
+      const ring = 0.62 + rand() * 0.36;
+      const rx = 0.21 + ring * 0.20;
+      const ry = 0.125 + ring * 0.15;
+      const arch = 0.255 + (1 - ring) * 0.028 + Math.cos((ang - side * Math.PI * 0.5) * 1.8) * 0.018;
+      const [px, py, pz] = toWorld(Math.cos(ang) * rx, Math.sin(ang) * ry, arch);
+      const lvl = i % 8 === 0 ? 0 : i % 3 === 0 ? 1 : i % 2 === 0 ? 2 : 3;
+      push(px, py, pz, 212 + rand() * 26, 218 + rand() * 22, 226 + rand() * 18, lvl, 3, 1.12, false);
     }
-    pts.push({ x, y, z, rgb, noise: false, level: i % 4 === 0 ? 1 : i % 2 === 0 ? 2 : 3, kind: 'stadium' });
+  }
+  // Exterior stadium facade wall
+  for (let i = 0; i < 900; i++) {
+    const ang = rand() * Math.PI * 2;
+    const h = rand() * 0.175;
+    const [px, py, pz] = toWorld(Math.cos(ang) * 0.39, Math.sin(ang) * 0.26, h);
+    const sun = 0.78 + Math.cos(ang - 0.8) * 0.22;
+    push(px, py, pz, 148 + rand() * 24, 152 + rand() * 22, 158 + rand() * 20, i % 3 === 0 ? 1 : 2, 3, sun, false);
+  }
+  // 4 stadium floodlight towers
+  const towers = [[0.34, 0.21], [-0.34, 0.21], [0.34, -0.21], [-0.34, -0.21]];
+  for (const [tlx, tly] of towers) {
+    for (let i = 0; i < 42; i++) {
+      const h = 0.18 + (i / 41) * 0.19;
+      const [px, py, pz] = toWorld(tlx + (rand() - 0.5) * 0.012, tly + (rand() - 0.5) * 0.012, h);
+      push(px, py, pz, 225, 232, 240, 2, 3, 1.18, false);
+    }
   }
 
-  // Tree clusters around the perimeter & river bank
-  const trees = [
-    [-0.86, -0.45, 0.2], [-0.62, -0.5, 0.18], [-0.36, -0.48, 0.17], [0.42, -0.52, 0.19], [0.76, -0.44, 0.22],
-    [-0.92, 0.18, 0.22], [-0.68, 0.54, 0.21], [-0.35, 0.7, 0.18], [0.68, 0.28, 0.23], [0.92, 0.58, 0.2],
-    [0.88, -0.05, 0.19], [-0.14, -0.6, 0.16], [0.16, 0.66, 0.21], [-0.88, 0.74, 0.19]
+  // 3. Adjacent campus & practice buildings with crisp roofs + walls (~3,200 pts)
+  const buildings = [
+    { cx: -0.58, cy: 0.42, w: 0.28, d: 0.17, h: 0.12, rot: -0.14 },
+    { cx: 0.56, cy: 0.34, w: 0.22, d: 0.15, h: 0.10, rot: -0.12 },
+    { cx: -0.68, cy: -0.16, w: 0.19, d: 0.14, h: 0.09, rot: 0.08 },
+    { cx: 0.48, cy: -0.22, w: 0.17, d: 0.11, h: 0.085, rot: -0.18 }
   ];
-  for (let i = 0; i < 820; i++) {
-    const [tx, ty, tr] = trees[i % trees.length];
-    const a = rand() * Math.PI * 2;
-    const rad = Math.sqrt(rand()) * tr;
-    const x = tx + Math.cos(a) * rad;
-    const y = ty + Math.sin(a) * rad;
-    const dome = Math.sqrt(Math.max(0, 1 - (rad / tr) * (rad / tr)));
-    const z = groundZ(tx, ty) + 0.05 + dome * (0.28 + rand() * 0.18);
-    pts.push({
-      x, y, z,
-      rgb: [44 + rand() * 28, 128 + rand() * 48, 52 + rand() * 26],
-      noise: false,
-      level: i % 5 === 0 ? 1 : i % 2 === 0 ? 2 : 3,
-      kind: 'tree'
-    });
-  }
-
-  // Outlier noise points (classes 7 & 18) for "Hide lonely points"
-  for (let i = 0; i < 160; i++) {
-    const high = i % 3 !== 0;
-    const x = (rand() * 2 - 1) * 1.18;
-    const y = (rand() * 2 - 1) * 0.98;
-    const z = high ? 0.52 + rand() * 0.42 : -0.45 - rand() * 0.32;
-    pts.push({ x, y, z, rgb: [220, 196, 178], noise: true, level: 2, kind: 'noise' });
-  }
-
-  // Compute elevation range
-  let zMin = Infinity, zMax = -Infinity;
-  for (const p of pts) {
-    if (!p.noise) {
-      if (p.z < zMin) zMin = p.z;
-      if (p.z > zMax) zMax = p.z;
+  for (const b of buildings) {
+    const cb_ = Math.cos(b.rot), sb_ = Math.sin(b.rot);
+    const base = groundZ(b.cx, b.cy);
+    const roofPts = 520;
+    for (let i = 0; i < roofPts; i++) {
+      const lx = (rand() - 0.5) * b.w;
+      const ly = (rand() - 0.5) * b.d;
+      const px = b.cx + lx * cb_ - ly * sb_;
+      const py = b.cy + lx * sb_ + ly * cb_;
+      const lvl = i % 10 === 0 ? 0 : i % 4 === 0 ? 1 : i % 2 === 0 ? 2 : 3;
+      push(px, py, base + b.h + (rand() - 0.5) * 0.005, 198 + rand() * 24, 202 + rand() * 22, 208 + rand() * 20, lvl, 4, 1.08, false);
+    }
+    for (let i = 0; i < 280; i++) {
+      const side = Math.floor(rand() * 4);
+      const u = rand() - 0.5;
+      const lx = side === 0 ? -b.w * 0.5 : side === 1 ? b.w * 0.5 : u * b.w;
+      const ly = side === 2 ? -b.d * 0.5 : side === 3 ? b.d * 0.5 : u * b.d;
+      const lz = rand() * b.h;
+      const px = b.cx + lx * cb_ - ly * sb_;
+      const py = b.cy + lx * sb_ + ly * cb_;
+      const sun = side === 1 || side === 2 ? 0.78 : 1.02;
+      push(px, py, base + lz, 156 + rand() * 20, 158 + rand() * 20, 162 + rand() * 18, i % 3 === 0 ? 1 : 2, 4, sun, false);
     }
   }
-  for (const p of pts) {
-    p.zt = Math.max(0, Math.min(1, (p.z - zMin) / (zMax - zMin)));
+
+  // 4. Lush multi-lobe forest belts & tree clusters (~17,000 pts)
+  const groves = [
+    // Riverbank forest belt
+    [-1.08, -0.56, 0.16, 0.34], [-0.92, -0.58, 0.15, 0.38], [-0.72, -0.54, 0.17, 0.32], [-0.50, -0.57, 0.16, 0.40],
+    [-0.30, -0.53, 0.14, 0.33], [-0.08, -0.56, 0.16, 0.39], [0.14, -0.52, 0.15, 0.35], [0.36, -0.54, 0.17, 0.42],
+    [0.58, -0.50, 0.16, 0.36], [0.80, -0.54, 0.18, 0.38], [1.02, -0.46, 0.17, 0.33],
+    // West woodland
+    [-1.08, -0.24, 0.17, 0.36], [-0.98, 0.04, 0.18, 0.40], [-1.06, 0.32, 0.16, 0.35], [-0.94, 0.58, 0.18, 0.41],
+    [-0.86, 0.82, 0.17, 0.37], [-1.08, 0.72, 0.16, 0.32], [-0.76, 0.14, 0.12, 0.25], [-0.44, -0.34, 0.12, 0.27],
+    // East woodland
+    [0.86, -0.22, 0.18, 0.38], [1.05, -0.06, 0.17, 0.42], [0.92, 0.18, 0.16, 0.34], [1.06, 0.42, 0.19, 0.40],
+    [0.84, 0.56, 0.17, 0.36], [0.96, 0.80, 0.18, 0.39], [0.72, 0.78, 0.16, 0.33], [0.68, -0.02, 0.13, 0.29],
+    // North ridge trees
+    [-0.58, 0.84, 0.18, 0.38], [-0.34, 0.88, 0.17, 0.42], [-0.10, 0.82, 0.16, 0.34], [0.16, 0.88, 0.18, 0.40],
+    [0.42, 0.84, 0.17, 0.37], [-0.22, 0.62, 0.12, 0.27], [0.06, 0.60, 0.13, 0.29], [0.30, 0.62, 0.12, 0.26],
+    // Far south bank trees
+    [-0.95, -1.04, 0.14, 0.28], [-0.45, -1.06, 0.15, 0.32], [0.05, -1.02, 0.16, 0.30], [0.55, -1.05, 0.15, 0.31], [0.95, -1.00, 0.14, 0.28],
+    // Scattered campus specimen trees
+    [-0.28, 0.34, 0.085, 0.21], [0.28, 0.44, 0.09, 0.23], [-0.42, 0.08, 0.08, 0.20], [0.44, 0.06, 0.085, 0.22],
+    [-0.20, -0.34, 0.085, 0.20], [0.24, -0.35, 0.09, 0.22], [-0.82, 0.42, 0.11, 0.26], [0.64, -0.36, 0.11, 0.28],
+    [-0.68, 0.66, 0.12, 0.29], [0.58, 0.58, 0.12, 0.30], [0.80, -0.80, 0.11, 0.25], [-0.14, 0.42, 0.08, 0.19],
+    [0.74, 0.14, 0.12, 0.28], [-0.84, -0.32, 0.13, 0.31], [0.24, 0.72, 0.12, 0.29], [-0.46, 0.66, 0.13, 0.32]
+  ];
+  const ptsPerGrove = 300;
+  for (let g = 0; g < groves.length; g++) {
+    const [gx0, gy0, gr, gh] = groves[g];
+    const base = groundZ(gx0, gy0);
+    for (let i = 0; i < ptsPerGrove; i++) {
+      // Multi-lobe irregular crown feel
+      const a = rand() * Math.PI * 2;
+      const radN = Math.pow(rand(), 0.52);
+      const lobe = 0.8 + 0.26 * Math.sin(a * 3 + g * 1.7);
+      const rad = radN * gr * lobe;
+      const px = gx0 + Math.cos(a) * rad;
+      const py = gy0 + Math.sin(a) * rad;
+      const dome = Math.sqrt(Math.max(0.02, 1 - Math.min(1, radN * radN)));
+      const shell = 0.62 + rand() * 0.42;
+      const pz = base + 0.03 + dome * gh * shell;
+      // Subtle canopy directional lighting
+      const light = Math.max(0.62, Math.min(1.22, 0.65 + dome * 0.42 + (Math.cos(a - 0.85) * 0.16 * radN)));
+      const lvl = i % 16 === 0 ? 0 : i % 5 === 0 ? 1 : i % 2 === 0 ? 2 : 3;
+      const v = rand();
+      push(px, py, pz, 34 + v * 32, 108 + v * 66, 42 + v * 28, lvl, 5, light, false);
+    }
   }
-  return { pts, zMin, zMax };
+
+  // 5. Outlier / noise points (classes 7 & 18) for "Hide Noise"
+  for (let i = 0; i < 240; i++) {
+    const high = i % 3 !== 0;
+    const px = (rand() * 2 - 1) * 1.18;
+    const py = (rand() * 2 - 1) * 1.02;
+    const pz = high ? 0.50 + rand() * 0.36 : -0.34 - rand() * 0.24;
+    push(px, py, pz, 220, 190, 175, 2, 6, 1.0, true);
+  }
+
+  // Compute elevation normalization (excluding noise)
+  let zMin = Infinity, zMax = -Infinity;
+  for (let i = 0; i < n; i++) {
+    if (!noise[i]) {
+      if (z[i] < zMin) zMin = z[i];
+      if (z[i] > zMax) zMax = z[i];
+    }
+  }
+  const invSpan = 1 / Math.max(1e-5, zMax - zMin);
+  for (let i = 0; i < n; i++) {
+    const t = (z[i] - zMin) * invSpan;
+    zt[i] = t < 0 ? 0 : t > 1 ? 1 : t;
+  }
+
+  return { count: n, x, y, z, zt, relief, cr, cg, cb, level, kind, noise, zMin, zMax };
 }
 
-const CLOUD = buildPointCloud();
+const CLOUD = buildDensePointCloud();
+
+/* --------------------------------------------------------------------------
+ * Pre-sampled real elevation profile along stadium center line (y ≈ -0.02)
+ * -------------------------------------------------------------------------- */
+const PROFILE_SAMPLES = (() => {
+  const bins = 64;
+  const maxZ = new Float32Array(bins);
+  for (let i = 0; i < bins; i++) maxZ[i] = -1e9;
+  for (let i = 0; i < CLOUD.count; i++) {
+    if (CLOUD.noise[i]) continue;
+    if (Math.abs(CLOUD.y[i] + 0.02) > 0.055) continue;
+    const b = Math.floor(((CLOUD.x[i] + 1.18) / 2.36) * (bins - 1));
+    if (b >= 0 && b < bins && CLOUD.zt[i] > maxZ[b]) maxZ[b] = CLOUD.zt[i];
+  }
+  for (let i = 0; i < bins; i++) {
+    if (maxZ[i] < 0) maxZ[i] = i > 0 ? maxZ[i - 1] : 0.25;
+  }
+  return maxZ;
+})();
 
 /* --------------------------------------------------------------------------
  * Showcase state & slide definitions
@@ -287,35 +474,63 @@ let activeWord = 0;
 let streamProgress = 0;
 let compareRatio = 0.5;
 let sliceMax = 0.62;
-let profileT = 0.5;
-let yaw = 0.62;
-let pitch = 0.58;
+let profileT = 0.52;
+let yaw = -0.62;
+let pitch = 0.64;
+let userZoom = 1.0;
 let dragging = false;
 let lastPointer = null;
 let autoSpin = true;
-let rafId = 0;
 let lastFrameTime = 0;
 
 /* --------------------------------------------------------------------------
- * 3D projection helper
+ * Fast Software Z-Buffer + Screen-Space EDL Renderer
  * -------------------------------------------------------------------------- */
+const IS_LITTLE_ENDIAN = (() => {
+  const buf = new ArrayBuffer(4);
+  new Uint32Array(buf)[0] = 0x0A0B0C0D;
+  return new Uint8Array(buf)[0] === 0x0D;
+})();
+
+function packRGBA(r, g, b) {
+  return IS_LITTLE_ENDIAN
+    ? (0xFF000000 | (b << 16) | (g << 8) | r) >>> 0
+    : ((r << 24) | (g << 16) | (b << 8) | 0xFF) >>> 0;
+}
+const BG_PIXEL = packRGBA(10, 19, 24); // #0a1318 matching Theme::Dark::ground
+
+let zbuf = null;
+let imgData = null;
+let pixels32 = null;
+let bufW = 0;
+let bufH = 0;
+
+function ensureBuffers(ctx, rw, rh) {
+  if (bufW === rw && bufH === rh && imgData) return;
+  bufW = rw;
+  bufH = rh;
+  imgData = ctx.createImageData(rw, rh);
+  pixels32 = new Uint32Array(imgData.data.buffer);
+  zbuf = new Float32Array(rw * rh);
+}
+
 function makeProjector(w, h, zoomMul) {
   const cy = Math.cos(yaw), sy = Math.sin(yaw);
   const cp = Math.cos(pitch), sp = Math.sin(pitch);
-  const scale = Math.min(w, h) * 0.44 * zoomMul;
+  const scale = Math.min(w, h) * 0.58 * zoomMul * userZoom;
   const dist = 3.6;
-  return (x, y, z) => {
-    const rx = x * cy - y * sy;
-    const ry = x * sy + y * cy;
-    const rz = z;
-    const py = ry * cp - rz * sp;
-    const pz = ry * sp + rz * cp;
-    const persp = dist / (dist + py);
+  const hw = w * 0.5;
+  const hh = h * 0.54;
+  return (px, py, pz) => {
+    const rx = px * cy - py * sy;
+    const ry = px * sy + py * cy;
+    const depth = ry * cp - pz * sp;
+    const pz2 = ry * sp + pz * cp;
+    const inv = dist / (dist + depth);
     return {
-      sx: w * 0.5 + rx * scale * persp,
-      sy: h * 0.54 - pz * scale * persp,
-      depth: py,
-      persp
+      sx: hw + rx * scale * inv,
+      sy: hh - pz2 * scale * inv,
+      depth
     };
   };
 }
@@ -331,183 +546,241 @@ function drawWireBox(ctx, proj, x0, y0, z0, x1, y1, z1, color, alpha, lw) {
   ctx.globalAlpha = alpha;
   ctx.lineWidth = lw || 1;
   ctx.beginPath();
-  for (const [a, b] of edges) {
-    ctx.moveTo(c[a].sx, c[a].sy);
-    ctx.lineTo(c[b].sx, c[b].sy);
+  for (let i = 0; i < edges.length; i++) {
+    const a = c[edges[i][0]], b = c[edges[i][1]];
+    ctx.moveTo(a.sx, a.sy);
+    ctx.lineTo(b.sx, b.sy);
   }
   ctx.stroke();
   ctx.restore();
+}
+
+function updateLegendBar() {
+  const leg = el('stageLegend');
+  const bar = el('stageLegendBar');
+  const zoom = el('stageZoom');
+  const slide = SLIDES[slideIndex];
+  const hideAll = slide.id === 'packed';
+  zoom.hidden = hideAll;
+  leg.hidden = hideAll || (slide.id === 'tools' && activeMode === 'compare');
+  if (!leg.hidden) {
+    const rampId = slide.id === 'colour' ? activeRamp : 'aurora';
+    bar.style.background = rampCssGradient(rampId, null);
+  }
 }
 
 function renderCanvasFrame() {
   const canvas = el('stageCanvas');
   if (!canvas || canvas.hidden) return;
   const rect = canvas.getBoundingClientRect();
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const cw = Math.max(300, Math.round(rect.width * dpr));
-  const ch = Math.max(220, Math.round(rect.height * dpr));
-  if (canvas.width !== cw || canvas.height !== ch) {
-    canvas.width = cw;
-    canvas.height = ch;
-  }
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const w = rect.width;
-  const h = rect.height;
+  if (rect.width < 10 || rect.height < 10) return;
 
-  // Clear dark viewport
-  ctx.clearRect(0, 0, w, h);
+  const dpr = Math.min(window.devicePixelRatio || 1, rect.width < 520 ? 1.0 : 1.5);
+  const maxW = 900;
+  const scaleD = Math.min(dpr, maxW / rect.width);
+  const rw = Math.max(300, Math.round(rect.width * scaleD));
+  const rh = Math.max(220, Math.round(rect.height * scaleD));
+  if (canvas.width !== rw || canvas.height !== rh) {
+    canvas.width = rw;
+    canvas.height = rh;
+  }
+
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ensureBuffers(ctx, rw, rh);
+
+  // Clear Z-buffer & background
+  pixels32.fill(BG_PIXEL);
+  zbuf.fill(1e9);
 
   const slide = SLIDES[slideIndex];
   const zoomMul = slide.id === 'octree'
-    ? (subValue === 'overview' ? 0.88 : subValue === 'close' ? 1.38 : 1.08)
-    : 1.08;
-  const proj = makeProjector(w, h, zoomMul);
-  const isCompare = slide.id === 'tools' && activeMode === 'compare';
-  const splitX = w * compareRatio;
-
-  // Background bounding octree boxes on Slide 1
-  if (slide.id === 'octree') {
-    drawWireBox(ctx, proj, -1.25, -1.08, -0.26, 1.25, 1.08, 0.56, '#b6c0cb', 0.24, 1);
-    if (activeMode === 'stream' && streamProgress > 0.15) {
-      drawWireBox(ctx, proj, -0.26, -0.34, -0.1, 0.48, 0.3, 0.44, '#fa1228', 0.65, 1.4);
-      if (streamProgress > 0.45) {
-        drawWireBox(ctx, proj, -0.08, -0.2, -0.02, 0.28, 0.14, 0.42, '#63cf94', 0.6, 1.15);
-      }
-      if (subValue === 'close' && streamProgress > 0.65) {
-        drawWireBox(ctx, proj, 0.0, -0.12, 0.04, 0.18, 0.06, 0.38, '#4cc9f5', 0.72, 1.15);
-      }
-    }
-  }
-
-  // Plain LAS/LAZ waiting overlay when < 1
-  const fullBlocked = slide.id === 'octree' && activeMode === 'full' && streamProgress < 0.99;
-
-  // Project visible points
-  const drawPts = [];
-  const targetMaxLevel = slide.id === 'octree'
-    ? (activeMode === 'full'
-        ? (streamProgress >= 0.99 ? 3 : -1)
-        : (subValue === 'overview' ? 1 : subValue === 'close' ? 3 : 2))
-    : 3;
-
-  const hideNoise = (slide.id === 'colour' && activeMode === 'clean') || slide.id === 'tools' || slide.id === 'octree';
-  const sliceActive = slide.id === 'tools' && activeMode === 'slice';
-  const profileActive = slide.id === 'tools' && activeMode === 'profile';
-
-  for (let i = 0; i < CLOUD.pts.length; i++) {
-    const p = CLOUD.pts[i];
-    if (p.noise && hideNoise) continue;
-    if (slide.id === 'octree') {
-      if (targetMaxLevel < 0) continue;
-      if (activeMode === 'stream') {
-        const distCenter = Math.hypot(p.x - 0.08, p.y + 0.04);
-        const allow = p.level === 0 ||
-          (p.level === 1 && streamProgress > 0.12) ||
-          (p.level === 2 && streamProgress > 0.35 && (distCenter < 0.85 || subValue !== 'overview')) ||
-          (p.level === 3 && streamProgress > 0.62 && (distCenter < 0.52 || subValue === 'close'));
-        if (!allow) continue;
-      }
-    }
-    if (sliceActive && p.zt > sliceMax) continue;
-
-    const s = proj(p.x, p.y, p.z);
-    if (s.sx < -8 || s.sx > w + 8 || s.sy < -8 || s.sy > h + 8) continue;
-    drawPts.push({ p, sx: s.sx, sy: s.sy, depth: s.depth, persp: s.persp });
-  }
-
-  // Painter sort back-to-front
-  drawPts.sort((a, b) => b.depth - a.depth);
+    ? (subValue === 'overview' ? 0.84 : subValue === 'close' ? 1.38 : 1.04)
+    : 1.04;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const pScale = Math.min(rw, rh) * 0.58 * zoomMul * userZoom;
+  const dist = 3.6;
+  const hw = rw * 0.5;
+  const hh = rh * 0.54;
 
   const rampId = slide.id === 'colour' ? activeRamp : 'aurora';
+  const lut = getFlatLut(rampId);
+  const lr = lut.r, lg = lut.g, lb = lut.b;
+
+  const isCompare = slide.id === 'tools' && activeMode === 'compare';
+  const splitX = rw * compareRatio;
   const isShaded = slide.id === 'colour' && activeMode === 'shaded';
   const isContours = slide.id === 'colour' && activeMode === 'contours';
+  const hideNoise = !(slide.id === 'colour' && activeMode !== 'clean');
+  const sliceActive = slide.id === 'tools' && activeMode === 'slice';
+  const profileActive = slide.id === 'tools' && activeMode === 'profile';
+  const fullBlocked = slide.id === 'octree' && activeMode === 'full' && streamProgress < 0.99;
 
-  for (let i = 0; i < drawPts.length; i++) {
-    const item = drawPts[i];
-    const p = item.p;
-    let r, g, b;
-    let size = (slide.id === 'octree' && subValue === 'close' ? 2.55 : 2.15) * item.persp;
+  let visibleCount = 0;
+  const { count, x, y, z, zt, relief, cr, cg, cb, level, noise } = CLOUD;
 
-    if (p.noise) {
-      r = 250; g = 18; b = 40;
-      size = 2.6 * item.persp;
-    } else if (isCompare) {
-      if (item.sx < splitX) {
-        r = p.rgb[0]; g = p.rgb[1]; b = p.rgb[2];
+  const splatBase = (slide.id === 'octree' && subValue === 'close') || userZoom > 1.25 ? 2 : 2;
+  const rw1 = rw - 1;
+  const rh1 = rh - 1;
+
+  if (!fullBlocked) {
+    const prog = streamProgress;
+    const isOctreeStream = slide.id === 'octree' && activeMode === 'stream';
+    const isOverview = subValue === 'overview';
+    const isClose = subValue === 'close';
+
+    for (let i = 0; i < count; i++) {
+      if (noise[i] && hideNoise) continue;
+      if (sliceActive && zt[i] > sliceMax) continue;
+
+      const px = x[i], py = y[i];
+      if (isOctreeStream) {
+        const lv = level[i];
+        if (lv === 1 && prog < 0.08) continue;
+        if (lv === 2) {
+          if (prog < 0.28) continue;
+          if (isOverview) {
+            const dx = px - 0.04, dy = py + 0.02;
+            if (dx * dx + dy * dy > 0.68) continue;
+          }
+        }
+        if (lv === 3) {
+          if (prog < 0.56) continue;
+          if (!isClose) {
+            const dx = px - 0.04, dy = py + 0.02;
+            if (dx * dx + dy * dy > 0.95) continue;
+          }
+        }
+      }
+
+      const pz = z[i];
+      const rx = px * cy - py * sy;
+      const ry = px * sy + py * cy;
+      const depth = ry * cp - pz * sp;
+      const inv = dist / (dist + depth);
+      const sx = (hw + rx * pScale * inv) | 0;
+      const sy_ = (hh - (ry * sp + pz * cp) * pScale * inv) | 0;
+      if (sx < 1 || sx >= rw1 || sy_ < 1 || sy_ >= rh1) continue;
+
+      const idx = sy_ * rw + sx;
+      if (depth >= zbuf[idx]) continue;
+
+      let r, g, b;
+      if (noise[i]) {
+        r = 250; g = 34; b = 52;
+      } else if (profileActive && Math.abs(py + 0.02) < 0.045) {
+        r = 240; g = 182; b = 87;
+      } else if (isCompare && sx < splitX) {
+        const rel = relief[i];
+        r = Math.min(255, (cr[i] * rel) | 0);
+        g = Math.min(255, (cg[i] * rel) | 0);
+        b = Math.min(255, (cb[i] * rel) | 0);
       } else {
-        [r, g, b] = sampleRamp('aurora', p.zt);
-      }
-    } else {
-      [r, g, b] = sampleRamp(rampId, p.zt);
-      if (isShaded) {
-        const shade = 0.72 + 0.38 * Math.min(1, p.zt + (p.kind === 'stadium' ? 0.16 : 0)) - Math.max(0, (item.depth + 0.8) * 0.16);
-        r = Math.round(Math.max(0, Math.min(255, r * shade)));
-        g = Math.round(Math.max(0, Math.min(255, g * shade)));
-        b = Math.round(Math.max(0, Math.min(255, b * shade)));
-      }
-      if (isContours) {
-        const band = Math.abs((p.zt * 9) % 1);
-        if (band < 0.085) {
-          r = Math.min(255, r + 95);
-          g = Math.min(255, g + 95);
-          b = Math.min(255, b + 95);
-          size *= 1.18;
+        const ti = (zt[i] * 255) | 0;
+        r = lr[ti]; g = lg[ti]; b = lb[ti];
+        if (isShaded) {
+          const rel = relief[i];
+          r = Math.min(255, (r * rel) | 0);
+          g = Math.min(255, (g * rel) | 0);
+          b = Math.min(255, (b * rel) | 0);
+        }
+        if (isContours) {
+          const band = (zt[i] * 10) % 1;
+          if (band < 0.095) {
+            r = Math.min(255, r + 95);
+            g = Math.min(255, g + 95);
+            b = Math.min(255, b + 95);
+          }
         }
       }
-      if (profileActive) {
-        if (Math.abs(p.y + 0.04) < 0.055) {
-          r = 240; g = 182; b = 87;
-          size *= 1.32;
+
+      const col = packRGBA(r, g, b);
+      // 2x2 splat seals sparse areas cleanly like PointCloud View discs
+      const s2 = (isOctreeStream && level[i] <= 1 && prog < 0.45) || noise[i] ? 2 : splatBase;
+      if (s2 === 2) {
+        if (depth < zbuf[idx]) { zbuf[idx] = depth; pixels32[idx] = col; }
+        if (depth < zbuf[idx + 1]) { zbuf[idx + 1] = depth; pixels32[idx + 1] = col; }
+        const idx2 = idx + rw;
+        if (depth < zbuf[idx2]) { zbuf[idx2] = depth; pixels32[idx2] = col; }
+        if (depth < zbuf[idx2 + 1]) { zbuf[idx2 + 1] = depth; pixels32[idx2 + 1] = col; }
+      } else {
+        zbuf[idx] = depth;
+        pixels32[idx] = col;
+      }
+      visibleCount++;
+    }
+
+    // Screen-space Eye-Dome Lighting (EDL) pass (endian-agnostic)
+    const edlStrength = isShaded ? 3.8 : 1.7;
+    const u8 = imgData.data;
+    for (let yy = 1; yy < rh1; yy++) {
+      let row = yy * rw;
+      for (let xx = 1; xx < rw1; xx++) {
+        const i = row + xx;
+        const d = zbuf[i];
+        if (d > 1e8) continue;
+        let sum = 0;
+        const d0 = zbuf[i - 1]; if (d0 < 1e8 && d > d0) sum += d - d0;
+        const d1 = zbuf[i + 1]; if (d1 < 1e8 && d > d1) sum += d - d1;
+        const d2 = zbuf[i - rw]; if (d2 < 1e8 && d > d2) sum += d - d2;
+        const d3 = zbuf[i + rw]; if (d3 < 1e8 && d > d3) sum += d - d3;
+        if (sum > 0.008) {
+          const shade = Math.exp(-sum * edlStrength);
+          const o = i << 2;
+          u8[o] = (u8[o] * shade) | 0;
+          u8[o + 1] = (u8[o + 1] * shade) | 0;
+          u8[o + 2] = (u8[o + 2] * shade) | 0;
         }
       }
     }
-
-    if (isShaded && i % 2 === 0 && !p.noise) {
-      ctx.fillStyle = 'rgba(5,10,14,0.65)';
-      ctx.fillRect(item.sx - size * 0.72, item.sy - size * 0.72, size * 1.44, size * 1.44);
-    }
-
-    ctx.fillStyle = `rgb(${r},${g},${b})`;
-    ctx.fillRect(item.sx - size * 0.5, item.sy - size * 0.5, size, size);
   }
 
-  // Tool overlays
+  ctx.putImageData(imgData, 0, 0);
+
+  // Subtle vector overlays drawn cleanly in buffer space (rw, rh)
+  const proj = makeProjector(rw, rh, zoomMul);
+
+  if (slide.id === 'octree') {
+    drawWireBox(ctx, proj, -1.24, -1.14, -0.18, 1.24, 1.14, 0.44, '#b6c0cb', 0.22, 1.1);
+    if (activeMode === 'stream' && streamProgress > 0.12) {
+      drawWireBox(ctx, proj, -0.44, -0.34, -0.06, 0.52, 0.30, 0.36, '#fa1228', 0.72, 1.6);
+      if (streamProgress > 0.42) {
+        drawWireBox(ctx, proj, -0.22, -0.20, -0.02, 0.30, 0.16, 0.32, '#63cf94', 0.65, 1.25);
+      }
+    }
+  }
+
   if (slide.id === 'tools' && activeMode === 'measure') {
-    const a = proj(-0.56, -0.22, 0.08);
-    const b = proj(0.28, 0.16, 0.36);
+    const a = proj(-0.58, -0.02, 0.12);
+    const b = proj(0.32, 0.14, 0.28);
+    const c = proj(0.32, 0.14, 0.12);
     ctx.save();
     ctx.strokeStyle = '#f0b657';
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.moveTo(a.sx, a.sy);
-    ctx.lineTo(b.sx, b.sy);
-    ctx.stroke();
+    ctx.lineWidth = Math.max(2, 2.2 * scaleD);
+    ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
 
-    // Dashed horizontal + vertical legs
-    const c = proj(0.28, 0.16, 0.08);
-    ctx.setLineDash([4, 4]);
-    ctx.strokeStyle = 'rgba(240,182,87,.6)';
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(a.sx, a.sy); ctx.lineTo(c.sx, c.sy); ctx.lineTo(b.sx, b.sy);
-    ctx.stroke();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = 'rgba(240,182,87,.62)';
+    ctx.lineWidth = Math.max(1.2, 1.4 * scaleD);
+    ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(c.sx, c.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
     ctx.setLineDash([]);
 
     for (const pt of [a, b]) {
       ctx.fillStyle = '#f0b657';
-      ctx.beginPath(); ctx.arc(pt.sx, pt.sy, 4.8, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#0a1318'; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.beginPath(); ctx.arc(pt.sx, pt.sy, 5 * scaleD, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#0a1318'; ctx.lineWidth = 1.6 * scaleD; ctx.stroke();
     }
     const mx = (a.sx + b.sx) * 0.5;
-    const my = (a.sy + b.sy) * 0.5 - 14;
-    ctx.font = '600 11.5px Geist, monospace';
-    const label = '3D 142.8 m · Slope 11.4°';
-    const tw = ctx.measureText(label).width + 14;
+    const my = (a.sy + b.sy) * 0.5 - 16 * scaleD;
+    ctx.font = `600 ${Math.round(11.5 * scaleD)}px Geist, monospace`;
+    const label = '3D 142.8 m · ΔXY 141.1 m · ΔZ 22.1 m';
+    const tw = ctx.measureText(label).width + 16 * scaleD;
+    const th = 22 * scaleD;
     ctx.fillStyle = 'rgba(18,28,34,.92)';
-    ctx.strokeStyle = 'rgba(240,182,87,.7)';
+    ctx.strokeStyle = 'rgba(240,182,87,.72)';
     ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.roundRect(mx - tw / 2, my - 11, tw, 22, 6); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.roundRect(mx - tw / 2, my - th / 2, tw, th, 6 * scaleD); ctx.fill(); ctx.stroke();
     ctx.fillStyle = '#edf2f5';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -516,19 +789,21 @@ function renderCanvasFrame() {
   }
 
   if (profileActive) {
-    const px = -1.1 + profileT * 2.2;
-    const p1 = proj(-1.1, -0.04, 0.04);
-    const p2 = proj(1.1, -0.04, 0.04);
-    const marker = proj(px, -0.04, 0.28 * Math.exp(-Math.pow((px - 0.08) / 0.35, 2)) + 0.04);
+    const px = -1.16 + profileT * 2.32;
+    const bi = Math.max(0, Math.min(PROFILE_SAMPLES.length - 1, Math.round(profileT * (PROFILE_SAMPLES.length - 1))));
+    const mz = CLOUD.zMin + PROFILE_SAMPLES[bi] * (CLOUD.zMax - CLOUD.zMin);
+    const p1 = proj(-1.16, -0.02, 0.04);
+    const p2 = proj(1.16, -0.02, 0.04);
+    const marker = proj(px, -0.02, mz + 0.02);
     ctx.save();
     ctx.strokeStyle = '#f0b657';
-    ctx.lineWidth = 2;
-    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 2 * scaleD;
+    ctx.setLineDash([6, 4]);
     ctx.beginPath(); ctx.moveTo(p1.sx, p1.sy); ctx.lineTo(p2.sx, p2.sy); ctx.stroke();
     ctx.setLineDash([]);
     ctx.fillStyle = '#fa1228';
-    ctx.beginPath(); ctx.arc(marker.sx, marker.sy, 6.5, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.beginPath(); ctx.arc(marker.sx, marker.sy, 6.5 * scaleD, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2 * scaleD; ctx.stroke();
     ctx.restore();
   }
 
@@ -536,26 +811,26 @@ function renderCanvasFrame() {
     const pct = Math.round(streamProgress * 100);
     ctx.save();
     ctx.fillStyle = 'rgba(10,19,24,.78)';
-    ctx.fillRect(0, 0, w, h);
-    const bw = Math.min(280, w - 60);
-    const bx = (w - bw) / 2;
-    const by = h / 2 - 8;
+    ctx.fillRect(0, 0, rw, rh);
+    const bw = Math.min(300 * scaleD, rw - 60);
+    const bx = (rw - bw) / 2;
+    const by = rh / 2 - 6 * scaleD;
     ctx.fillStyle = '#edf2f5';
-    ctx.font = '600 13.5px Outfit, sans-serif';
+    ctx.font = `600 ${Math.round(14 * scaleD)}px Outfit, sans-serif`;
     ctx.textAlign = 'center';
-    ctx.fillText(`Reading full LAS / LAZ file… ${pct}%`, w / 2, by - 16);
+    ctx.fillText(`Reading full LAS / LAZ file… ${pct}%`, rw / 2, by - 16 * scaleD);
     ctx.fillStyle = '#293237';
-    ctx.beginPath(); ctx.roundRect(bx, by, bw, 8, 99); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(bx, by, bw, 8 * scaleD, 99); ctx.fill();
     ctx.fillStyle = '#fa1228';
-    ctx.beginPath(); ctx.roundRect(bx, by, bw * streamProgress, 8, 99); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(bx, by, bw * streamProgress, 8 * scaleD, 99); ctx.fill();
     ctx.fillStyle = '#9aaab3';
-    ctx.font = '500 11.5px Geist, monospace';
-    ctx.fillText('Convert to COPC to stream the first frame instantly', w / 2, by + 28);
+    ctx.font = `500 ${Math.round(11.5 * scaleD)}px Geist, monospace`;
+    ctx.fillText('Convert to COPC to stream the first frame instantly', rw / 2, by + 28 * scaleD);
     ctx.restore();
   }
 
-  // Update HUD overlay
-  updateHud(drawPts.length, fullBlocked);
+  updateLegendBar();
+  updateHud(visibleCount, fullBlocked);
 }
 
 function updateHud(visibleCount, fullBlocked) {
@@ -568,15 +843,15 @@ function updateHud(visibleCount, fullBlocked) {
         ? `<span class="hud-pill"><i class="hud-dot red"></i>Waiting for full decode · ${Math.round(streamProgress * 100)}%</span>`
         : `<span class="hud-pill"><i class="hud-dot warn"></i>Full file in RAM · ${visibleCount.toLocaleString()} pts</span>`;
     } else {
-      hud.innerHTML = `<span class="hud-pill"><i class="hud-dot"></i>Streaming octree · ${visibleCount.toLocaleString()} pts shown</span><span class="hud-pill">LOD ${subValue === 'overview' ? 'L0–L1' : subValue === 'close' ? 'L0–L3' : 'L0–L2'}</span>`;
+      hud.innerHTML = `<span class="hud-pill"><i class="hud-dot"></i>Streaming octree · ${visibleCount.toLocaleString()} pts</span><span class="hud-pill">LOD ${subValue === 'overview' ? 'L0–L1' : subValue === 'close' ? 'L0–L3' : 'L0–L2'}</span>`;
     }
   } else if (slide.id === 'colour') {
     const rName = (RAMPS.find(r => r.id === activeRamp) || RAMPS[0]).name;
-    const extra = activeMode === 'clean' ? ' · 160 outliers hidden' : activeMode === 'contours' ? ' · contour lines on' : activeMode === 'shaded' ? ' · depth + relief' : '';
-    hud.innerHTML = `<span class="hud-pill"><i class="hud-dot"></i>${esc(rName)} (OKLab)${extra}</span>`;
+    const extra = activeMode === 'clean' ? ' · 240 outliers hidden' : activeMode === 'contours' ? ' · contours on' : activeMode === 'shaded' ? ' · EDL + relief' : '';
+    hud.innerHTML = `<span class="hud-pill"><i class="hud-dot"></i>${esc(rName)} (OKLab)${extra}</span><span class="hud-pill">${visibleCount.toLocaleString()} pts</span>`;
   } else {
     const lbl = activeMode === 'measure' ? 'Measure · 3D span' : activeMode === 'profile' ? 'Profile corridor' : activeMode === 'slice' ? `Height slice ≤ ${Math.round(sliceMax * 100)}%` : `Compare · ${Math.round(compareRatio * 100)}%`;
-    hud.innerHTML = `<span class="hud-pill"><i class="hud-dot"></i>${lbl}</span>`;
+    hud.innerHTML = `<span class="hud-pill"><i class="hud-dot"></i>${lbl}</span><span class="hud-pill">${visibleCount.toLocaleString()} pts</span>`;
   }
 }
 
@@ -616,7 +891,6 @@ function renderPackedSvg() {
     el('caption').innerHTML = '<b>src/packed.rs:</b> Click any word to inspect how coordinates, colour, class, intensity, and gap codes pack into 128 bits.';
   } else if (activeMode === 'precision') {
     out += '<text x="32" y="32" fill="var(--ink)" font-size="14" font-weight="700">Quantization step on a 3 km octree root node</text>';
-    // 16-bit panel
     out += '<rect x="32" y="54" width="276" height="236" rx="10" fill="var(--tile-idle)" stroke="var(--tile-stroke)" stroke-width="1.4"/>';
     out += '<text x="52" y="84" fill="var(--dim)" font-size="12" font-weight="700">16-bit (legacy)</text>';
     out += '<text x="52" y="114" fill="var(--red)" font-size="24" font-weight="700">4.6 cm</text>';
@@ -625,7 +899,6 @@ function renderPackedSvg() {
       out += `<rect x="${56 + i * 36}" y="${234 - i * 16}" width="32" height="10" rx="2" fill="var(--red)" opacity="0.72"/>`;
     }
     out += '<text x="52" y="268" fill="var(--sub)" font-size="11">Visible stair-stepping close up</text>';
-    // 21-bit panel
     out += '<rect x="332" y="54" width="276" height="236" rx="10" fill="var(--pale)" stroke="var(--red)" stroke-width="1.8"/>';
     out += '<text x="352" y="84" fill="var(--red)" font-size="12" font-weight="700">21-bit (PointCloud View)</text>';
     out += '<text x="352" y="114" fill="var(--ok)" font-size="24" font-weight="700">1.4 mm</text>';
@@ -646,7 +919,6 @@ function renderPackedSvg() {
       }
     }
     out += '<text x="52" y="266" fill="#9aaab3" font-size="11">Several× faster on Vulkan GPUs</text>';
-
     out += '<rect x="332" y="54" width="276" height="236" rx="10" fill="#0a1318" stroke="#293237" stroke-width="1.4"/>';
     out += '<text x="352" y="82" fill="#4cc9f5" font-size="12" font-weight="700">Close / sparse · discs</text>';
     for (let r = 0; r < 5; r++) {
@@ -696,17 +968,16 @@ function renderExtras() {
     };
   } else if (slide.id === 'tools' && activeMode === 'profile') {
     box.hidden = false;
+    const len = PROFILE_SAMPLES.length;
     const pts = [];
-    for (let i = 0; i <= 48; i++) {
-      const t = i / 48;
-      const x = -1.1 + t * 2.2;
-      const z = 0.08 + 0.34 * Math.exp(-Math.pow((x - 0.08) / 0.32, 2)) + Math.sin(x * 6) * 0.025;
-      pts.push([i * 12.5, 86 - z * 165]);
+    for (let i = 0; i < len; i++) {
+      pts.push([(i / (len - 1)) * 600, 86 - PROFILE_SAMPLES[i] * 70]);
     }
     const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+    const bi = Math.max(0, Math.min(len - 1, Math.round(profileT * (len - 1))));
     const mx = profileT * 600;
-    const my = 86 - (0.08 + 0.34 * Math.exp(-Math.pow(((-1.1 + profileT * 2.2) - 0.08) / 0.32, 2))) * 165;
-    box.innerHTML = `<svg class="profile-svg" id="profSvg" viewBox="0 0 600 96" aria-label="Interactive elevation profile"><path d="M0,86 L600,86" stroke="#293237" stroke-width="1"/><path d="${d} L600,86 L0,86 Z" fill="rgba(240,182,87,0.16)"/><path d="${d}" fill="none" stroke="#f0b657" stroke-width="2.2"/><line x1="${mx}" y1="6" x2="${mx}" y2="86" stroke="#fa1228" stroke-dasharray="3 3"/><circle cx="${mx}" cy="${my}" r="5" fill="#fa1228" stroke="#fff" stroke-width="1.5"/><text x="8" y="16" fill="#9aaab3" font-size="11" font-family="Geist, monospace">Click or drag along profile to move marker on 3D cloud</text></svg>`;
+    const my = 86 - PROFILE_SAMPLES[bi] * 70;
+    box.innerHTML = `<svg class="profile-svg" id="profSvg" viewBox="0 0 600 96" aria-label="Interactive elevation profile"><path d="M0,86 L600,86" stroke="#293237" stroke-width="1"/><path d="${d} L600,86 L0,86 Z" fill="rgba(240,182,87,0.16)"/><path d="${d}" fill="none" stroke="#f0b657" stroke-width="2.2"/><line x1="${mx}" y1="6" x2="${mx}" y2="86" stroke="#fa1228" stroke-dasharray="3 3"/><circle cx="${mx}" cy="${my}" r="5" fill="#fa1228" stroke="#fff" stroke-width="1.5"/><text x="8" y="16" fill="#9aaab3" font-size="11" font-family="Geist, monospace">Real section across stadium &amp; tree belts — click to move 3D marker</text></svg>`;
     const psvg = el('profSvg');
     const moveProf = e => {
       const r = psvg.getBoundingClientRect();
@@ -739,26 +1010,21 @@ function renderSlide(idx, restartAnim) {
   el('slideAction').href = s.actionHref;
   el('slideAction').textContent = s.actionText;
 
-  // Defaults for slide
   activeMode = s.modes[0][0];
   subValue = s.id === 'colour' ? activeRamp : s.sub[0][0];
   if (s.id === 'packed') activeWord = 0;
 
-  // Build modes
   el('modes').innerHTML = s.modes.map(([k, lbl]) => `<button type="button" data-mode="${k}" aria-pressed="${k === activeMode}">${esc(lbl)}</button>`).join('');
   all('#modes button').forEach(b => b.onclick = () => {
     activeMode = b.dataset.mode;
     all('#modes button').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.mode === activeMode)));
-    if (s.id === 'octree') {
-      streamProgress = reducedMotion() ? 1 : 0;
-    }
+    if (s.id === 'octree') streamProgress = reducedMotion() ? 1 : 0;
     syncSlideDetail();
     renderExtras();
     if (s.id === 'packed') renderPackedSvg();
     else renderCanvasFrame();
   });
 
-  // Build subSelect
   el('subSelect').innerHTML = s.sub.map(([k, lbl]) => `<option value="${k}">${esc(lbl)}</option>`).join('');
   el('subSelect').value = subValue;
   el('subSelect').onchange = () => {
@@ -772,7 +1038,6 @@ function renderSlide(idx, restartAnim) {
     else renderCanvasFrame();
   };
 
-  // Toggle canvas vs SVG
   const isSvg = s.id === 'packed';
   el('stageCanvas').hidden = isSvg;
   el('stageSvg').hidden = !isSvg;
@@ -782,6 +1047,7 @@ function renderSlide(idx, restartAnim) {
   if (restartAnim) streamProgress = reducedMotion() ? 1 : (s.id === 'octree' ? 0 : 1);
   syncSlideDetail();
   renderExtras();
+  updateLegendBar();
   if (isSvg) renderPackedSvg();
   else renderCanvasFrame();
 }
@@ -812,19 +1078,19 @@ function animateLoop(ts) {
   if (s.id !== 'packed' && !document.hidden) {
     let dirty = false;
     if (autoSpin && !dragging && !reducedMotion()) {
-      yaw += dt * 0.2;
+      yaw += dt * 0.14;
       dirty = true;
     }
     if (s.id === 'octree' && streamProgress < 1 && !reducedMotion()) {
-      streamProgress = Math.min(1, streamProgress + dt * (activeMode === 'stream' ? 0.55 : 0.42));
+      streamProgress = Math.min(1, streamProgress + dt * (activeMode === 'stream' ? 0.65 : 0.45));
       dirty = true;
     }
     if (dirty) renderCanvasFrame();
   }
-  rafId = requestAnimationFrame(animateLoop);
+  requestAnimationFrame(animateLoop);
 }
 
-/* Canvas orbit & compare drag */
+/* Canvas orbit, zoom & compare drag */
 const canvasEl = el('stageCanvas');
 canvasEl.addEventListener('pointerdown', e => {
   dragging = true;
@@ -841,6 +1107,10 @@ canvasEl.addEventListener('pointermove', e => {
   renderCanvasFrame();
 });
 ['pointerup', 'pointercancel'].forEach(ev => canvasEl.addEventListener(ev, () => { dragging = false; lastPointer = null; }));
+
+el('zoomIn').onclick = () => { userZoom = Math.min(1.85, userZoom * 1.18); renderCanvasFrame(); };
+el('zoomOut').onclick = () => { userZoom = Math.max(0.72, userZoom / 1.18); renderCanvasFrame(); };
+el('zoomFit').onclick = () => { userZoom = 1.0; yaw = -0.62; pitch = 0.64; renderCanvasFrame(); };
 
 const cmpHandle = el('compareHandle');
 let cmpDrag = false;
@@ -869,7 +1139,7 @@ all('#slidePills button').forEach((b, i) => b.onclick = () => renderSlide(i, tru
 ['nextSlide', 'nextSlideMobile'].forEach(id => el(id).onclick = () => renderSlide(slideIndex + 1, true));
 el('replayBtn').onclick = () => {
   if (SLIDES[slideIndex].id === 'octree') streamProgress = 0;
-  yaw = 0.62; pitch = 0.58;
+  yaw = -0.62; pitch = 0.64; userZoom = 1.0;
   renderCanvasFrame();
 };
 el('showcase').addEventListener('keydown', e => {
@@ -894,7 +1164,8 @@ const SPOTS = {
       '<strong>Home start page</strong> brings back recent scenes with thumbnails, camera angle, colours, and measurements.',
       '<strong>Compare mode</strong> splits two open clouds side by side along a draggable divider.'
     ],
-    rect: null
+    rect: null,
+    crop: null
   },
   rail: {
     tag: '1 · Left tool rail',
@@ -905,7 +1176,8 @@ const SPOTS = {
       '<strong>Profile (P):</strong> cross-sections along straight lines or bent measured paths.',
       '<strong>Notes (N):</strong> auto-saved to <code>&lt;name&gt;.inspection.json</code>.'
     ],
-    rect: { l: '1.3%', t: '7.5%', w: '4.2%', h: '39.5%' }
+    rect: { l: '1.3%', t: '7.5%', w: '4.2%', h: '39.5%' },
+    crop: { size: '950% auto', pos: '1.2% 16%', cap: 'Left rail · Move, Measure, Profile, Notes, Slice, Clip' }
   },
   views: {
     tag: '2 · View controls',
@@ -915,7 +1187,8 @@ const SPOTS = {
       'Keyboard equivalents: <code>F</code>, <code>1</code>, <code>2</code>, <code>3</code>, <code>O</code>, and <code>Space</code>.',
       'Parallel view makes architectural walls, facades, and profiles easy to read.'
     ],
-    rect: { l: '56%', t: '7.5%', w: '17.2%', h: '5.2%' }
+    rect: { l: '56%', t: '7.5%', w: '17.2%', h: '5.2%' },
+    crop: { size: '340% auto', pos: '79% 9.8%', cap: 'View bar · Fit, Plan, Front, Side, Ortho, Clean view' }
   },
   panel: {
     tag: '3 · Datasets, Colour & Look',
@@ -925,7 +1198,8 @@ const SPOTS = {
       'Colour by true colour, height, height + intensity, intensity, class, return, flight line, scan angle, or dataset.',
       'Advanced settings stay tucked away until you need custom budgets or COPC hints.'
     ],
-    rect: { l: '75.2%', t: '7%', w: '23.8%', h: '86.5%' }
+    rect: { l: '75.2%', t: '7%', w: '23.8%', h: '86.5%' },
+    crop: { size: '240% auto', pos: '99% 38%', cap: 'Right panel · Datasets, 9 colour modes, 19 OKLab palettes' }
   },
   legend: {
     tag: '4 · Scale bar & legend',
@@ -935,7 +1209,8 @@ const SPOTS = {
       'Here: Autzen Stadium displays <code>407.2 ft</code> to <code>553.8 ft</code> across the Aurora ramp.',
       'Scale adapts smoothly as you zoom or switch to parallel projection.'
     ],
-    rect: { l: '1.5%', t: '88.2%', w: '29.5%', h: '4.8%' }
+    rect: { l: '1.5%', t: '88.2%', w: '29.5%', h: '4.8%' },
+    crop: { size: '260% auto', pos: '5% 96%', cap: 'Scale bar & mapped Aurora height ramp (407.2–553.8 ft)' }
   },
   status: {
     tag: '5 · Status bar & CRS',
@@ -945,7 +1220,8 @@ const SPOTS = {
       'Displays <strong>Full detail</strong> when every pixel is covered or <strong>Simplified</strong> when capped.',
       'Flags coordinate system mismatches automatically when combining datasets.'
     ],
-    rect: { l: '0.5%', t: '94%', w: '99%', h: '5.5%' }
+    rect: { l: '0.5%', t: '94%', w: '99%', h: '5.5%' },
+    crop: { size: '220% auto', pos: '62% 100%', cap: 'Status bar · EPSG:2992, points in view, Full detail' }
   }
 };
 
@@ -966,6 +1242,16 @@ function selectSpot(key) {
     box.classList.add('on');
   } else {
     box.classList.remove('on');
+  }
+  const cropEl = el('spotCrop');
+  if (s.crop) {
+    const img = el('spotCropImg');
+    img.style.backgroundSize = s.crop.size;
+    img.style.backgroundPosition = s.crop.pos;
+    el('spotCropCap').textContent = s.crop.cap;
+    cropEl.hidden = false;
+  } else {
+    cropEl.hidden = true;
   }
 }
 all('#previewTabs button, .hotspot').forEach(btn => btn.onclick = () => selectSpot(btn.dataset.spot));
@@ -1016,8 +1302,8 @@ const CLI_SNIPPETS = {
   },
   info: {
     raw: '"PointCloud View.exe" --info autzen-classified.copc.laz',
-    html: `<span class="tok-prompt">$ </span><span class="tok-cmd">"PointCloud View.exe"</span> <span class="tok-flag">--info</span> <span class="tok-str">autzen-classified.copc.laz</span>\n<span class="tok-comment"># Prints format, point count, bounds, CRS, and streaming metadata without opening a window</span>`,
-    note: 'Works with local files, folders, and remote HTTPS/S3 links.'
+    html: `<span class="tok-prompt">$ </span><span class="tok-cmd">"PointCloud View.exe"</span> <span class="tok-flag">--info</span> <span class="tok-str">autzen-classified.copc.laz</span>\n<span class="tok-comment">Format   : COPC 1.0 (streaming octree)\nPoints   : 10,653,336\nCRS      : EPSG:2992 (NAD83 / Oregon GIC Lambert ft + NAVD88 ftUS)\nStream   : ready (reads header &amp; root page on demand)</span>`,
+    note: 'Works with local files, folders, and remote HTTPS/S3 links without opening a window.'
   },
   stream: {
     raw: '"PointCloud View.exe" https://example.org/clouds/site.copc.laz',
@@ -1107,4 +1393,4 @@ renderPaletteGallery();
 renderCli('open');
 selectSpot('overview');
 renderSlide(0, true);
-rafId = requestAnimationFrame(animateLoop);
+requestAnimationFrame(animateLoop);

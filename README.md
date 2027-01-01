@@ -22,7 +22,15 @@
   <a href="LICENSE">License</a>
 </p>
 
-![PointCloud View with the 10.7M-point Autzen Stadium COPC dataset, coloured by height](docs/images/preview.png)
+[![PointCloud View with the 10.7M-point Autzen Stadium COPC dataset, coloured by height](docs/images/preview.png)](https://mustafamohammedain.github.io/PointCloud-View/)
+
+<p align="center">
+  <strong><a href="https://mustafamohammedain.github.io/PointCloud-View/">Interactive showcase ↗</a></strong> ·
+  <a href="https://mustafamohammedain.github.io/PointCloud-View/#start">3D octree &amp; OKLab demo</a> ·
+  <a href="https://mustafamohammedain.github.io/PointCloud-View/#preview">Workspace tour</a> ·
+  <a href="https://mustafamohammedain.github.io/PointCloud-View/#palettes">19 colour palettes</a> ·
+  <a href="https://github.com/MustafaMohammedain/PointCloud-View/releases/latest">Download for Windows ↓</a>
+</p>
 
 ## Get started
 
