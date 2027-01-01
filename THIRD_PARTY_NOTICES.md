@@ -34,5 +34,6 @@ GPL or required LGPL dependencies.
 
 ## Screenshot preview
 
-- `docs/images/preview.png` depicts the **Autzen Stadium** COPC dataset from Hobu/PDAL public
-  test data (`autzen-classified.copc.laz`, BSD license; not redistributed in this repository).
+- `docs/images/preview.png` depicts a 16.4M-point true-color RGB COPC tile of **Ljubljana, Slovenia**
+  (`GKOT_462_100.copc.laz`) from Slovenia GURS 2023 national open LiDAR, streamed from Flai Open
+  LiDAR Hub on AWS Open Data (not redistributed in this repository).

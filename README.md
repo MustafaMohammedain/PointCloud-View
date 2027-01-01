@@ -22,7 +22,7 @@
   <a href="LICENSE">License</a>
 </p>
 
-[![PointCloud View with the 10.7M-point Autzen Stadium COPC dataset, coloured by height](docs/images/preview.png)](https://mustafamohammedain.github.io/PointCloud-View/)
+[![PointCloud View displaying the 16.4M-point Ljubljana Castle & Old Town COPC dataset in true colour](docs/images/preview.png)](https://mustafamohammedain.github.io/PointCloud-View/)
 
 <p align="center">
   <strong><a href="https://mustafamohammedain.github.io/PointCloud-View/">Interactive showcase ↗</a></strong> ·
@@ -144,4 +144,4 @@ without even the implied warranty of merchantability or fitness for a particular
 Sections 15–16 of [LICENSE](LICENSE) for full details. Third-party notices and bundled font
 licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [`assets/fonts/OFL.txt`](assets/fonts/OFL.txt).
 
-Screenshot preview depicts the Autzen Stadium COPC dataset from Hobu/PDAL public test data (BSD license; not redistributed in this repository).
+Screenshot preview depicts a 16.4M-point true-color RGB COPC tile of Ljubljana, Slovenia (`GKOT_462_100.copc.laz`) from Slovenia GURS 2023 national open LiDAR via Flai Open LiDAR Hub on AWS Open Data (not redistributed in this repository).

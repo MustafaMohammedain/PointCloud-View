@@ -1156,9 +1156,9 @@ window.addEventListener('resize', () => {
  * -------------------------------------------------------------------------- */
 const SPOTS = {
   overview: {
-    tag: 'Autzen Stadium · 10.7 M points',
+    tag: 'Ljubljana, Slovenia · 16.4 M points · True colour',
     title: 'Calm dark-mode workspace built for inspection',
-    desc: 'PointCloud View keeps the scene front and centre: a compact tool rail on the left, one clean panel on the right, and live detail status along the bottom.',
+    desc: 'PointCloud View streams this 16.4M-point true-color RGB city scan straight from the web: a compact tool rail on the left, one clean panel on the right, and live detail status along the bottom.',
     bullets: [
       '<strong>Right-click any point</strong> to measure, start a profile, add a note, clip, slice, or hide its class.',
       '<strong>Home start page</strong> brings back recent scenes with thumbnails, camera angle, colours, and measurements.',
@@ -1202,26 +1202,26 @@ const SPOTS = {
     crop: { size: '240% auto', pos: '99% 38%', cap: 'Right panel · Datasets, 9 colour modes, 19 OKLab palettes' }
   },
   legend: {
-    tag: '4 · Scale bar & legend',
-    title: 'Live scale bar & mapped elevation ramp',
-    desc: 'Reads directly in the dataset’s own units (e.g., US survey feet or metres) with the active OKLab ramp bounds always legible over the scene.',
+    tag: '4 · Scale bar',
+    title: 'Live scale bar in dataset units',
+    desc: 'Reads directly in the dataset’s own units (here metres) and adapts smoothly as you zoom or switch to parallel projection.',
     bullets: [
-      'Here: Autzen Stadium displays <code>407.2 ft</code> to <code>553.8 ft</code> across the Aurora ramp.',
-      'Scale adapts smoothly as you zoom or switch to parallel projection.'
+      'Displays <code>≈ 100 m</code> right over the scene for instant spatial context.',
+      'When colouring by height, the active OKLab colour ramp appears right beside it.'
     ],
-    rect: { l: '1.5%', t: '88.2%', w: '29.5%', h: '4.8%' },
-    crop: { size: '260% auto', pos: '5% 96%', cap: 'Scale bar & mapped Aurora height ramp (407.2–553.8 ft)' }
+    rect: { l: '1.5%', t: '88.2%', w: '12.5%', h: '4.8%' },
+    crop: { size: '420% auto', pos: '1.5% 96%', cap: 'Scale bar · adapts live in metres or survey feet' }
   },
   status: {
-    tag: '5 · Status bar & CRS',
+    tag: '5 · Status bar & detail',
     title: 'Coordinate readout, CRS & live detail state',
-    desc: 'Shows hovered point coordinates, the declared coordinate system, points currently in view, and whether rendering reached Full detail.',
+    desc: 'Shows hovered point coordinates, coordinate system status, points currently in view, and whether rendering reached Full detail.',
     bullets: [
-      'Displays <strong>Full detail</strong> when every pixel is covered or <strong>Simplified</strong> when capped.',
+      'Here: <strong>10.1 M points in view · Full detail</strong> streamed over HTTPS.',
       'Flags coordinate system mismatches automatically when combining datasets.'
     ],
     rect: { l: '0.5%', t: '94%', w: '99%', h: '5.5%' },
-    crop: { size: '220% auto', pos: '62% 100%', cap: 'Status bar · EPSG:2992, points in view, Full detail' }
+    crop: { size: '220% auto', pos: '62% 100%', cap: 'Status bar · 10.1 M points in view, Full detail' }
   }
 };
 
@@ -1301,9 +1301,9 @@ const CLI_SNIPPETS = {
     note: 'Pass one or more local files, tile folders, .vpc catalogs, or remote URLs to combine them in one window.'
   },
   info: {
-    raw: '"PointCloud View.exe" --info autzen-classified.copc.laz',
-    html: `<span class="tok-prompt">$ </span><span class="tok-cmd">"PointCloud View.exe"</span> <span class="tok-flag">--info</span> <span class="tok-str">autzen-classified.copc.laz</span>\n<span class="tok-comment">Format   : COPC 1.0 (streaming octree)\nPoints   : 10,653,336\nCRS      : EPSG:2992 (NAD83 / Oregon GIC Lambert ft + NAVD88 ftUS)\nStream   : ready (reads header &amp; root page on demand)</span>`,
-    note: 'Works with local files, folders, and remote HTTPS/S3 links without opening a window.'
+    raw: '"PointCloud View.exe" --info https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/SI/GURS/CLSS_2023/copc/GKOT_462_100.copc.laz',
+    html: `<span class="tok-prompt">$ </span><span class="tok-cmd">"PointCloud View.exe"</span> <span class="tok-flag">--info</span> <span class="tok-str">https://.../GKOT_462_100.copc.laz</span>\n<span class="tok-comment">Cloud:         https://.../GKOT_462_100.copc.laz\nFormat:        COPC\nPoints:        16,385,982\nCoordinates:   no coordinate system\nOctree:        streamable octree nodes\nOpened in:     under 1 s</span>`,
+    note: 'Works with local files, Potree folders, and remote HTTPS/S3 links without opening a window.'
   },
   stream: {
     raw: '"PointCloud View.exe" https://example.org/clouds/site.copc.laz',

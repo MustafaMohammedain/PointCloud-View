@@ -12,7 +12,7 @@
 <meta property="og:description" content="Stream COPC, Potree 2.0, and remote HTTPS/S3 point clouds at once with Rust, egui, and Vulkan. No Python, Conda, or extra DLLs.">
 <meta property="og:url" content="https://mustafamohammedain.github.io/PointCloud-View/">
 <meta property="og:image" content="https://mustafamohammedain.github.io/PointCloud-View/images/preview.png">
-<meta property="og:image:alt" content="PointCloud View displaying the 10.7M-point Autzen Stadium COPC dataset coloured with the Aurora height palette">
+<meta property="og:image:alt" content="PointCloud View displaying the 16.4M-point Ljubljana true-color RGB COPC dataset streamed directly from the web">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="PointCloud View v0.4.7 — Desktop Point Cloud Viewer">
 <meta name="twitter:description" content="Stream huge point clouds at once on Windows with Rust, egui, and Vulkan. 19 OKLab palettes, depth shading, profiles, notes, and compare mode.">
@@ -166,17 +166,17 @@ try {
 
     <div class="preview-layout">
       <div class="preview-stage" id="previewStage">
-        <img src="images/preview.png" alt="PointCloud View displaying the 10.7M-point Autzen Stadium COPC dataset coloured by height with Aurora palette">
+        <img src="images/preview.png" alt="PointCloud View displaying the 16.4M-point Ljubljana true-color RGB COPC dataset streamed directly from the web">
         <div class="spot-box" id="spotBox" aria-hidden="true"></div>
         <button type="button" class="hotspot" data-spot="rail" aria-pressed="false" style="left:6.4%;top:26%" aria-label="Inspect left tool rail">1</button>
         <button type="button" class="hotspot" data-spot="views" aria-pressed="false" style="left:64.6%;top:15.2%" aria-label="Inspect top-right view bar">2</button>
         <button type="button" class="hotspot" data-spot="panel" aria-pressed="false" style="left:72.4%;top:38%" aria-label="Inspect right datasets and colour panel">3</button>
-        <button type="button" class="hotspot" data-spot="legend" aria-pressed="false" style="left:16.5%;top:83.2%" aria-label="Inspect scale bar and colour legend">4</button>
-        <button type="button" class="hotspot" data-spot="status" aria-pressed="false" style="left:50%;top:89.2%" aria-label="Inspect status bar and CRS readout">5</button>
+        <button type="button" class="hotspot" data-spot="legend" aria-pressed="false" style="left:7.5%;top:83.2%" aria-label="Inspect scale bar">4</button>
+        <button type="button" class="hotspot" data-spot="status" aria-pressed="false" style="left:50%;top:89.2%" aria-label="Inspect status bar">5</button>
       </div>
 
       <aside class="preview-card" aria-live="polite">
-        <span class="preview-tag" id="spotTag">Autzen Stadium · 10.7 M points</span>
+        <span class="preview-tag" id="spotTag">Ljubljana, Slovenia · 16.4 M points · True colour</span>
         <h3 id="spotTitle">Calm dark-mode workspace built for inspection</h3>
         <p id="spotDesc">PointCloud View keeps the scene front and centre: a compact tool rail on the left, one clean panel on the right, and live detail status along the bottom.</p>
         <div class="spot-crop" id="spotCrop" hidden>
@@ -189,7 +189,7 @@ try {
           <li><strong>Compare mode</strong> splits two open clouds side by side along a draggable divider.</li>
         </ul>
         <a class="chip small" href="images/preview.png" target="_blank" rel="noopener">Open full-resolution screenshot ↗</a>
-        <div class="preview-meta">Preview dataset: <code>autzen-classified.copc.laz</code> (Hobu/PDAL public test data, BSD license).</div>
+        <div class="preview-meta">Preview dataset: <code>GKOT_462_100.copc.laz</code> (Slovenia GURS 2023 open LiDAR via AWS Open Data, streamed over HTTPS).</div>
       </aside>
     </div>
   </div>
@@ -476,7 +476,7 @@ try {
 <footer class="wrap foot">
   <span>© 2026 Mustafa Mohammedain &nbsp;·&nbsp; PointCloud View v0.4.7 &nbsp;·&nbsp; <a href="https://github.com/MustafaMohammedain/PointCloud-View/blob/main/LICENSE" target="_blank" rel="noopener">GNU GPL-3.0-or-later ↗</a><a href="https://github.com/MustafaMohammedain/PointCloud-View/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener">Third-party notices ↗</a></span>
   <span><a href="https://github.com/MustafaMohammedain/PointCloud-View/releases/latest" target="_blank" rel="noopener">Releases ↗</a><a href="https://github.com/MustafaMohammedain/PointCloud-View/issues" target="_blank" rel="noopener">Issues ↗</a><a href="https://github.com/MustafaMohammedain/COPC-Converter" target="_blank" rel="noopener">COPC Converter ↗</a><a href="#top">Back to top ↑</a></span>
-  <div class="attr">Preview depicts the Autzen Stadium COPC dataset from Hobu/PDAL public test data (BSD license; not redistributed in this repository). Bundled fonts: Outfit &amp; Geist Mono (SIL OFL 1.1).</div>
+  <div class="attr">Preview depicts a 16.4M-point true-color RGB COPC tile of Ljubljana, Slovenia (Slovenia GURS 2023 national open LiDAR via Flai Open LiDAR Hub on AWS Open Data; not redistributed in this repository). Bundled fonts: Outfit &amp; Geist Mono (SIL OFL 1.1).</div>
 </footer>
 
 <script src="assets/js/main.js"></script>
