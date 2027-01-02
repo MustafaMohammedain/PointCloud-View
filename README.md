@@ -48,6 +48,10 @@ No Python, Conda, or extra runtime DLLs are needed. Prefer the optional `Create 
 <a id="benchmarks"></a>
 ## Performance vs CloudCompare
 
+[![Side-by-side real-time comparison: PointCloud View vs CloudCompare opening 16.4M-point Ljubljana RGB COPC](docs/images/comparison-poster.jpg)](https://mustafamohammedain.github.io/PointCloud-View/#benchmarks)
+
+<p align="center"><em>▶ <a href="https://mustafamohammedain.github.io/PointCloud-View/#benchmarks">Watch the real-time 1× side-by-side video on the live showcase ↗</a></em></p>
+
 Time to first interactive frame and peak RAM measured on warm OS cache (**PointCloud View 0.4.8** vs **CloudCompare 2.14.beta (11-15-2026)**):
 
 | Dataset (COPC) | PointCloud View open | CloudCompare open | Speedup | PointCloud View peak RAM | CloudCompare peak RAM | RAM saved |
