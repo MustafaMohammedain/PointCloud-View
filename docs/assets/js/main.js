@@ -1393,7 +1393,97 @@ fetch('https://api.github.com/repos/MustafaMohammedain/PointCloud-View/releases/
   })
   .catch(() => {});
 
+/* --------------------------------------------------------------------------
+ * Section 2b: Verified Benchmarks vs CloudCompare
+ * -------------------------------------------------------------------------- */
+const BENCHMARKS = {
+  ahn4: {
+    title: 'Netherlands AHN4 (90.1M points)',
+    file: 'C_01CZ1.copc.laz · 474.9 MB · local NVMe',
+    badge: '42.7× faster',
+    ramNote: '−93.2% RAM',
+    pcvTime: '1.12 s',
+    ccTime: '47.83 s',
+    pcvTimePct: 2.3,
+    ccTimePct: 100,
+    pcvRamShort: '384 MB',
+    ccRamShort: '5.53 GB',
+    pcvRam: '384.4 MB',
+    ccRam: '5,659.9 MB',
+    pcvRamPct: 6.8,
+    ccRamPct: 100,
+    summary: 'PointCloud View streams only the visible octree nodes directly to the GPU, opening a 90.1M-point COPC tile in 1.12 s using 384.4 MB of RAM — versus 47.83 s and 5.53 GB in CloudCompare.',
+    url: 'https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/NL/AHN/AHN4_2020-2022/copc/C_01CZ1.copc.laz',
+    linkText: 'Get public AHN4 file ↗'
+  },
+  ljubljana: {
+    title: 'Ljubljana RGB (16.4M points)',
+    file: 'GKOT_462_100.copc.laz · 154.3 MB · true colour RGB',
+    badge: '9.4× faster',
+    ramNote: '−36.1% RAM',
+    pcvTime: '1.19 s',
+    ccTime: '11.13 s',
+    pcvTimePct: 10.7,
+    ccTimePct: 100,
+    pcvRamShort: '622 MB',
+    ccRamShort: '973 MB',
+    pcvRam: '622.3 MB',
+    ccRam: '973.4 MB',
+    pcvRamPct: 63.9,
+    ccRamPct: 100,
+    summary: 'Even on a compact 16.4M-point RGB city tile, PointCloud View reaches the first interactive frame in 1.19 s versus 11.13 s in CloudCompare while using 36% less RAM.',
+    url: 'https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/SI/GURS/CLSS_2023/copc/GKOT_462_100.copc.laz',
+    linkText: 'Get public Ljubljana file ↗'
+  },
+  remote: {
+    title: 'Colorado I-70A (1.64B points · HTTPS)',
+    file: 'I70A.copc.laz · remote AWS S3 · zero download',
+    badge: '0.78 s stream',
+    ramNote: '255.5 MB RAM',
+    pcvTime: '0.78 s',
+    ccTime: 'N/A (full file)',
+    pcvTimePct: 4.0,
+    ccTimePct: 0,
+    pcvRamShort: '256 MB',
+    ccRamShort: 'Full download',
+    pcvRam: '255.5 MB',
+    ccRam: '—',
+    pcvRamPct: 12.0,
+    ccRamPct: 0,
+    summary: 'PointCloud View opens a 1.64-billion-point COPC straight from HTTPS using HTTP range requests — first frame in 0.78 s and only 255.5 MB RAM, with nothing downloaded first.',
+    url: 'https://arpa-i-insights.s3.us-west-2.amazonaws.com/lidar/v1/data/I70A/Dissemination/L3_unified_copc/I70A.copc.laz',
+    linkText: 'Open public I-70A link ↗'
+  }
+};
+
+function showBenchmark(key) {
+  const b = BENCHMARKS[key] || BENCHMARKS.ahn4;
+  all('#benchTabs button').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.bench === key)));
+  el('benchTitle').textContent = b.title;
+  el('benchFile').textContent = b.file;
+  el('benchSpeedBadge').textContent = b.badge;
+  el('benchRamNote').textContent = b.ramNote;
+  el('benchTimePcv').textContent = b.pcvTime;
+  el('benchTimeCc').textContent = b.ccTime;
+  el('benchTimePcvBar').style.width = b.pcvTimePct + '%';
+  el('benchTimeCcBar').style.width = b.ccTimePct + '%';
+  el('benchRamPcv').textContent = b.pcvRamShort;
+  el('benchRamCc').textContent = b.ccRamShort;
+  el('benchRamPcvBar').style.width = b.pcvRamPct + '%';
+  el('benchRamCcBar').style.width = b.ccRamPct + '%';
+  el('mPcvTime').textContent = b.pcvTime;
+  el('mCcTime').textContent = b.ccTime;
+  el('mPcvRam').textContent = b.pcvRam;
+  el('mCcRam').textContent = b.ccRam;
+  el('benchSummary').textContent = b.summary;
+  const link = el('benchSourceLink');
+  link.href = b.url;
+  link.textContent = b.linkText;
+}
+all('#benchTabs button').forEach(btn => btn.onclick = () => showBenchmark(btn.dataset.bench));
+
 syncTheme();
+showBenchmark('ahn4');
 renderPaletteGallery();
 renderCli('open');
 selectSpot('overview');

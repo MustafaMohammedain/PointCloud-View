@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://mustafamohammedain.github.io/PointCloud-View/">Website</a> ·
   <a href="#get-started">Get started</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
   <a href="#supported-formats">Supported formats</a> ·
   <a href="#the-window">The window</a> ·
   <a href="#colours-and-look">Colours</a> ·
@@ -28,6 +29,7 @@
   <strong><a href="https://mustafamohammedain.github.io/PointCloud-View/">Interactive showcase ↗</a></strong> ·
   <a href="https://mustafamohammedain.github.io/PointCloud-View/#start">3D octree &amp; OKLab demo</a> ·
   <a href="https://mustafamohammedain.github.io/PointCloud-View/#preview">Workspace tour</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
   <a href="https://mustafamohammedain.github.io/PointCloud-View/#palettes">19 colour palettes</a> ·
   <a href="https://github.com/MustafaMohammedain/PointCloud-View/releases/latest/download/PointCloud-View.exe">Download for Windows ↓</a>
 </p>
@@ -42,6 +44,19 @@
 No Python, Conda, or extra runtime DLLs are needed. Prefer the optional `Create Desktop & Start Menu Shortcut.cmd` script and bundled docs? Grab **`PointCloud-View-<version>-Windows.zip`** from [Releases](https://github.com/MustafaMohammedain/PointCloud-View/releases/latest).
 
 > **Took "Code → Download ZIP" instead?** That is the source code, without the program. Get the file from [Releases](https://github.com/MustafaMohammedain/PointCloud-View/releases/latest), or double-click `Rebuild Release.cmd`: on a computer without Rust, it offers to download the finished program.
+
+<a id="benchmarks"></a>
+## Performance vs CloudCompare
+
+Time to first interactive frame and peak RAM measured on warm OS cache (**PointCloud View 0.4.8** vs **CloudCompare 2.14.beta (11-15-2026)**):
+
+| Dataset (COPC) | PointCloud View open | CloudCompare open | Speedup | PointCloud View peak RAM | CloudCompare peak RAM | RAM saved |
+|---|---:|---:|---:|---:|---:|---:|
+| **Netherlands AHN4** (`C_01CZ1`, 90.1M pts, 474.9 MB) | **1.12 s** | 47.83 s | **42.7×** | **384.4 MB** | 5,659.9 MB | **−93.2%** |
+| **Ljubljana RGB** (`GKOT_462_100`, 16.4M pts, 154.3 MB) | **1.19 s** | 11.13 s | **9.4×** | **622.3 MB** | 973.4 MB | **−36.1%** |
+| **Colorado I-70A** (1.64B pts, remote HTTPS) | **0.78 s** | N/A (full file) | — | **255.5 MB** | — | — |
+
+*Hardware: Intel Core i7-11800H · NVIDIA GeForce RTX 3080 Laptop 8 GB · 32 GB RAM · Windows 11. CloudCompare timed with `-SILENT -O -GLOBAL_SHIFT AUTO` (excludes dialog clicks and GL upload). Public test files: [AHN4](https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/NL/AHN/AHN4_2020-2022/copc/C_01CZ1.copc.laz), [Ljubljana](https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/SI/GURS/CLSS_2023/copc/GKOT_462_100.copc.laz), [I-70A](https://arpa-i-insights.s3.us-west-2.amazonaws.com/lidar/v1/data/I70A/Dissemination/L3_unified_copc/I70A.copc.laz).*
 
 ## Supported formats
 | Format | How it opens |

@@ -535,6 +535,61 @@ section{scroll-margin-top:78px}
 }
 .preview-meta{font-size:13px;color:var(--dim);padding-top:10px;border-top:1px solid var(--line)}
 
+/* Section 2b: Verified Benchmarks vs CloudCompare */
+#benchmarks{padding:54px 0;background:var(--surface);border-bottom:1px solid var(--line)}
+#benchmarks .eyebrow{margin-bottom:10px}
+.bench-grid{
+  display:grid;
+  grid-template-columns:minmax(0,1.22fr) minmax(270px,.78fr);
+  gap:20px;
+  margin-top:24px;
+  align-items:stretch;
+}
+.bench-card{
+  border:1px solid var(--line);
+  border-radius:12px;
+  background:var(--back);
+  padding:22px 24px;
+  display:flex;
+  flex-direction:column;
+  gap:20px;
+}
+.bench-side{background:var(--surface);gap:14px}
+.bench-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.bench-sub{font:500 12.5px/1.4 var(--mono);color:var(--dim);margin-top:4px}
+.bench-badge{
+  font:700 12.5px/1 var(--mono);
+  color:var(--ok);
+  background:var(--ok-soft);
+  border-radius:999px;
+  padding:7px 12px;
+  white-space:nowrap;
+}
+.bench-bar-group{display:grid;gap:9px}
+.bench-label{display:flex;justify-content:space-between;gap:10px;font-size:13.5px;color:var(--sub)}
+.bench-label strong{font:600 12px/1.3 var(--mono);color:var(--ok)}
+.bench-row{display:grid;grid-template-columns:126px minmax(0,1fr) 76px;align-items:center;gap:12px}
+.bench-app{font-size:14px;font-weight:560;color:var(--ink);white-space:nowrap}
+.bench-track{height:12px;background:var(--shade);border-radius:999px;overflow:hidden}
+.bench-fill{height:100%;border-radius:999px;transition:width .48s cubic-bezier(.22,.61,.36,1)}
+.bench-fill.pcv{background:var(--ok)}
+.bench-fill.cc{background:var(--silver);opacity:.7}
+.bench-val{font:650 13px/1 var(--mono);color:var(--ink);text-align:right;white-space:nowrap}
+.bench-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.metric-box{background:var(--back);border:1px solid var(--line);border-radius:8px;padding:11px 12px}
+.metric-box span{display:block;font-size:11.8px;color:var(--dim);margin-bottom:3px}
+.metric-box strong{font:650 16px/1.25 var(--mono);color:var(--ink)}
+.bench-side p{font-size:14.8px}
+.bench-foot{font-size:12.2px;line-height:1.48;color:var(--dim);padding-top:10px;border-top:1px solid var(--line);margin-top:auto}
+@media(max-width:960px){
+  .bench-grid{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:640px){
+  .bench-card{padding:16px}
+  .bench-row{grid-template-columns:108px minmax(0,1fr) 68px;gap:8px}
+  .bench-app{font-size:13px}
+}
+
 /* Section 3: Formats & Palettes */
 #formats{padding:56px 0;background:var(--surface)}
 .table-card{

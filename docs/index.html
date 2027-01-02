@@ -39,6 +39,7 @@ try {
     <nav aria-label="Main">
       <a href="#start" class="exLink">Showcase</a>
       <a href="#preview">Workspace</a>
+      <a href="#benchmarks">Benchmarks</a>
       <a href="#formats">Formats &amp; Palettes</a>
       <a href="#get-started">Get started</a>
       <a href="#guide">Guide</a>
@@ -190,6 +191,75 @@ try {
         </ul>
         <a class="chip small" href="images/preview.png" target="_blank" rel="noopener">Open full-resolution screenshot ↗</a>
         <div class="preview-meta">Preview dataset: <code>GKOT_462_100.copc.laz</code> (Slovenia GURS 2023 open LiDAR via AWS Open Data, streamed over HTTPS).</div>
+      </aside>
+    </div>
+  </div>
+</section>
+
+<!-- Section 2b: Verified Benchmarks vs CloudCompare -->
+<section id="benchmarks">
+  <div class="wrap">
+    <div class="row topline">
+      <div>
+        <div class="eyebrow">Measured performance · Real hardware</div>
+        <h2>Open dense clouds in a second, not a minute</h2>
+      </div>
+      <div class="tabs" id="benchTabs" role="group" aria-label="Benchmark dataset">
+        <button type="button" data-bench="ahn4" aria-pressed="true">90.1 M pts · AHN4</button>
+        <button type="button" data-bench="ljubljana" aria-pressed="false">16.4 M pts · Ljubljana RGB</button>
+        <button type="button" data-bench="remote" aria-pressed="false">1.64 B pts · Remote HTTPS</button>
+      </div>
+    </div>
+
+    <div class="bench-grid">
+      <div class="bench-card">
+        <div class="bench-head">
+          <div>
+            <h3 id="benchTitle">Netherlands AHN4 (90.1M points)</h3>
+            <div class="bench-sub" id="benchFile">C_01CZ1.copc.laz · 474.9 MB · local NVMe</div>
+          </div>
+          <span class="bench-badge" id="benchSpeedBadge">42.7× faster</span>
+        </div>
+
+        <div class="bench-bar-group">
+          <div class="bench-label"><span>Time to first interactive frame</span><strong id="benchTimeNote">lower is better</strong></div>
+          <div class="bench-row">
+            <span class="bench-app">PointCloud View</span>
+            <div class="bench-track"><div class="bench-fill pcv" id="benchTimePcvBar" style="width:2.3%"></div></div>
+            <strong class="bench-val" id="benchTimePcv">1.12 s</strong>
+          </div>
+          <div class="bench-row">
+            <span class="bench-app">CloudCompare</span>
+            <div class="bench-track"><div class="bench-fill cc" id="benchTimeCcBar" style="width:100%"></div></div>
+            <strong class="bench-val" id="benchTimeCc">47.83 s</strong>
+          </div>
+        </div>
+
+        <div class="bench-bar-group">
+          <div class="bench-label"><span>Peak RAM usage</span><strong id="benchRamNote">−93.2% RAM</strong></div>
+          <div class="bench-row">
+            <span class="bench-app">PointCloud View</span>
+            <div class="bench-track"><div class="bench-fill pcv" id="benchRamPcvBar" style="width:6.8%"></div></div>
+            <strong class="bench-val" id="benchRamPcv">384 MB</strong>
+          </div>
+          <div class="bench-row">
+            <span class="bench-app">CloudCompare</span>
+            <div class="bench-track"><div class="bench-fill cc" id="benchRamCcBar" style="width:100%"></div></div>
+            <strong class="bench-val" id="benchRamCc">5.53 GB</strong>
+          </div>
+        </div>
+      </div>
+
+      <aside class="bench-card bench-side" aria-live="polite">
+        <div class="bench-metrics">
+          <div class="metric-box"><span>PointCloud View open</span><strong id="mPcvTime">1.12 s</strong></div>
+          <div class="metric-box"><span>CloudCompare open</span><strong id="mCcTime">47.83 s</strong></div>
+          <div class="metric-box"><span>PointCloud View RAM</span><strong id="mPcvRam">384.4 MB</strong></div>
+          <div class="metric-box"><span>CloudCompare RAM</span><strong id="mCcRam">5,659.9 MB</strong></div>
+        </div>
+        <p id="benchSummary">PointCloud View streams only the visible octree nodes directly to the GPU, opening a 90.1M-point COPC tile in 1.12 s using 384.4 MB of RAM — versus 47.83 s and 5.53 GB in CloudCompare.</p>
+        <a class="chip small" id="benchSourceLink" href="https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/NL/AHN/AHN4_2020-2022/copc/C_01CZ1.copc.laz" target="_blank" rel="noopener">Get public AHN4 file ↗</a>
+        <div class="bench-foot">Intel Core i7-11800H · RTX 3080 Laptop 8 GB · 32 GB RAM · Windows 11. Warm OS cache, <strong>PointCloud View 0.4.8</strong> vs <strong>CloudCompare 2.14.beta (11-15-2026)</strong> (<code>-SILENT -O -GLOBAL_SHIFT AUTO</code>, excluding dialog clicks &amp; GL upload).</div>
       </aside>
     </div>
   </div>
