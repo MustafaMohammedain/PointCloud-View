@@ -1288,7 +1288,7 @@ el('palTry3d').onclick = () => {
   el('subSelect').value = galRamp;
   syncSlideDetail();
   renderCanvasFrame();
-  el('start').scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth' });
+  el('under-the-hood').scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth' });
 };
 
 /* --------------------------------------------------------------------------
@@ -1394,8 +1394,53 @@ fetch('https://api.github.com/repos/MustafaMohammedain/PointCloud-View/releases/
   .catch(() => {});
 
 /* --------------------------------------------------------------------------
- * Section 2b: Verified Benchmarks vs CloudCompare
+ * Section 2: Comparison Video Switcher & Verified Benchmarks vs CloudCompare
  * -------------------------------------------------------------------------- */
+const VIDEOS = {
+  copc: {
+    src: 'images/comparison.mp4',
+    poster: 'images/comparison-poster.jpg',
+    title: 'COPC streaming · PointCloud View vs CloudCompare',
+    meta: '<code>GKOT_462_100.copc.laz</code> · 16.4M pts · 154.3 MB · Ljubljana RGB · warm OS cache',
+    bench: 'ljubljana'
+  },
+  laz: {
+    src: 'images/comparison-laz.mp4',
+    poster: 'images/comparison-laz-poster.jpg',
+    title: 'Plain LAZ · PointCloud View vs CloudCompare',
+    meta: '<code>Ljubljana_16M.laz</code> · 16.4M pts · 148.9 MB · non-COPC · warm OS cache',
+    bench: 'laz'
+  },
+  las: {
+    src: 'images/comparison-las.mp4',
+    poster: 'images/comparison-las-poster.jpg',
+    title: 'Plain LAS · PointCloud View vs CloudCompare',
+    meta: '<code>Ljubljana_16M.las</code> · 16.4M pts · 593.8 MB · uncompressed · warm OS cache',
+    bench: 'las'
+  }
+};
+
+function selectVideo(key) {
+  const v = VIDEOS[key] || VIDEOS.copc;
+  all('#videoTabs button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.video === key)));
+  const videoEl = el('benchVideo');
+  const srcEl = el('benchVideoSrc');
+  if (srcEl.getAttribute('src') !== v.src) {
+    videoEl.pause();
+    videoEl.poster = v.poster;
+    srcEl.src = v.src;
+    videoEl.load();
+  }
+  el('benchVideoTitle').textContent = v.title;
+  el('benchVideoMeta').innerHTML = v.meta;
+}
+all('#videoTabs button').forEach(btn => btn.onclick = () => {
+  selectVideo(btn.dataset.video);
+  if (VIDEOS[btn.dataset.video] && VIDEOS[btn.dataset.video].bench) {
+    showBenchmark(VIDEOS[btn.dataset.video].bench);
+  }
+});
+
 const BENCHMARKS = {
   ahn4: {
     title: 'Netherlands AHN4 (90.1M points)',
@@ -1417,7 +1462,7 @@ const BENCHMARKS = {
     linkText: 'Get public AHN4 file ↗'
   },
   ljubljana: {
-    title: 'Ljubljana RGB (16.4M points)',
+    title: 'Ljubljana RGB (16.4M points · COPC)',
     file: 'GKOT_462_100.copc.laz · 154.3 MB · true colour RGB',
     badge: '9.4× faster',
     ramNote: '−36.1% RAM',
@@ -1431,9 +1476,47 @@ const BENCHMARKS = {
     ccRam: '973.4 MB',
     pcvRamPct: 63.9,
     ccRamPct: 100,
-    summary: 'Even on a compact 16.4M-point RGB city tile, PointCloud View reaches the first interactive frame in 1.19 s versus 11.13 s in CloudCompare while using 36% less RAM.',
+    summary: 'On a 16.4M-point RGB city COPC tile, PointCloud View reaches the first interactive frame in 1.19 s versus 11.13 s in CloudCompare while using 36% less RAM.',
     url: 'https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/SI/GURS/CLSS_2023/copc/GKOT_462_100.copc.laz',
     linkText: 'Get public Ljubljana file ↗'
+  },
+  laz: {
+    title: 'Ljubljana RGB (16.4M points · Plain LAZ)',
+    file: 'Ljubljana_16M.laz · 148.9 MB · non-COPC compressed',
+    badge: '4.3× faster',
+    ramNote: 'builds octree in RAM',
+    pcvTime: '2.41 s',
+    ccTime: '10.26 s',
+    pcvTimePct: 23.5,
+    ccTimePct: 100,
+    pcvRamShort: '1.09 GB',
+    ccRamShort: '970 MB',
+    pcvRam: '1,119.1 MB',
+    ccRam: '970.1 MB',
+    pcvRamPct: 100,
+    ccRamPct: 86.7,
+    summary: 'Even without a COPC octree, PointCloud View decodes plain LAZ in parallel across CPU cores — reaching the first frame in 2.41 s versus 10.26 s in CloudCompare.',
+    url: 'https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/SI/GURS/CLSS_2023/copc/GKOT_462_100.copc.laz',
+    linkText: 'Source Ljubljana dataset ↗'
+  },
+  las: {
+    title: 'Ljubljana RGB (16.4M points · Plain LAS)',
+    file: 'Ljubljana_16M.las · 593.8 MB · uncompressed LAS 1.4',
+    badge: '5.1× faster',
+    ramNote: 'builds octree in RAM',
+    pcvTime: '0.74 s',
+    ccTime: '3.75 s',
+    pcvTimePct: 19.7,
+    ccTimePct: 100,
+    pcvRamShort: '1.08 GB',
+    ccRamShort: '969 MB',
+    pcvRam: '1,108.8 MB',
+    ccRam: '968.7 MB',
+    pcvRamPct: 100,
+    ccRamPct: 87.4,
+    summary: 'PointCloud View reads uncompressed LAS 1.4 in parallel chunks, opening all 16.4M RGB points in just 0.74 s versus 3.75 s in CloudCompare.',
+    url: 'https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/SI/GURS/CLSS_2023/copc/GKOT_462_100.copc.laz',
+    linkText: 'Source Ljubljana dataset ↗'
   },
   remote: {
     title: 'Colorado I-70A (1.64B points · HTTPS)',

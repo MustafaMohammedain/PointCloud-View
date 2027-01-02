@@ -27,7 +27,7 @@ try {
 <link rel="stylesheet" href="assets/css/style.css">
 </head>
 <body id="top">
-<a class="skip" href="#preview">Skip to workspace preview</a>
+<a class="skip" href="#benchmarks">Skip to benchmarks</a>
 
 <header>
   <div class="wrap row head">
@@ -37,11 +37,11 @@ try {
       <span>v0.4.7</span>
     </a>
     <nav aria-label="Main">
-      <a href="#start" class="exLink">Showcase</a>
-      <a href="#preview">Workspace</a>
       <a href="#benchmarks">Benchmarks</a>
+      <a href="#preview">Workspace</a>
       <a href="#formats">Formats &amp; Palettes</a>
       <a href="#get-started">Get started</a>
+      <a href="#under-the-hood" class="exLink">Under the hood</a>
       <a href="#guide">Guide</a>
       <a class="secondaryNav" href="https://github.com/MustafaMohammedain/PointCloud-View" target="_blank" rel="noopener">GitHub ↗</a>
       <div class="options" id="theme" role="group" aria-label="Colour theme">
@@ -54,10 +54,10 @@ try {
 </header>
 
 <main>
-<noscript><p class="wrap" style="padding:14px 0">Enable JavaScript for the interactive 3D point cloud showcase, OKLab palette gallery, and guide search. <a href="#get-started">Download &amp; install instructions</a></p></noscript>
+<noscript><p class="wrap" style="padding:14px 0">Enable JavaScript for the benchmark switchers, OKLab palette gallery, and guide search. <a href="#get-started">Download &amp; install instructions</a></p></noscript>
 
-<!-- Section 1: Hero + Real-Time 3D Showcase -->
-<section id="start" class="wrap">
+<!-- Section 1: Hero -->
+<section id="start" class="wrap hero-compact">
   <div class="hero-top">
     <div class="hero-title-group">
       <div class="eyebrow">Windows 64-bit desktop app &nbsp;/&nbsp; Rust + egui + wgpu (Vulkan)</div>
@@ -71,132 +71,15 @@ try {
       </figure>
       <div class="actions">
         <a href="https://github.com/MustafaMohammedain/PointCloud-View/releases/latest/download/PointCloud-View.exe" class="chip primary" data-download="windows">Download for Windows <span aria-hidden="true">↓</span></a>
-        <a href="#formats" class="chip">Formats &amp; palettes <span aria-hidden="true">↓</span></a>
+        <a href="#benchmarks" class="chip">Watch benchmark videos <span aria-hidden="true">↓</span></a>
       </div>
       <div class="meta">Direct standalone <code>PointCloud-View.exe</code> · run immediately<span data-size="windows"></span></div>
       <div class="meta">Windows 10/11 (64-bit) &nbsp;·&nbsp; Vulkan GPU &nbsp;·&nbsp; GPL-3.0-or-later</div>
     </div>
   </div>
-
-  <div class="showcase" id="showcase" tabindex="0" aria-roledescription="carousel" aria-label="PointCloud View interactive capabilities">
-    <div class="slide-bar">
-      <div class="slide-pills" id="slidePills" role="tablist" aria-label="Capability showcase"></div>
-      <span class="slide-counter" id="slideCounter" aria-live="polite">1 / 4</span>
-    </div>
-
-    <div class="slide-stage">
-      <button type="button" class="slide-arrow" id="prevSlide" aria-label="Previous capability">‹</button>
-
-      <div class="slide-body">
-        <div class="slide-copy">
-          <div class="eyebrow" id="slideTag">01 / Instant open</div>
-          <h2 id="slideTitle">Streaming octree, whatever the size</h2>
-          <p id="slideDesc">Only the header and first octree page are read before the window appears. Background threads decode the nodes nearest your camera first.</p>
-          <div class="slide-chips" id="slideChips"></div>
-          <div class="slide-footer-cta">
-            <a href="#preview" class="chip small" id="slideAction">Explore workspace ↓</a>
-          </div>
-          <div class="slide-dots-mobile">
-            <button type="button" class="slide-arrow" id="prevSlideMobile" aria-label="Previous capability">‹</button>
-            <span class="slide-counter" id="slideMobileCounter">1 / 4</span>
-            <button type="button" class="slide-arrow" id="nextSlideMobile" aria-label="Next capability">›</button>
-          </div>
-        </div>
-
-        <figure class="mapbox" id="explore">
-          <div class="band">
-            <div class="options" id="modes" role="group" aria-label="Interactive mode"></div>
-            <div class="band-right">
-              <select id="subSelect" aria-label="Option"></select>
-              <button type="button" class="replay-btn" id="replayBtn" aria-label="Replay animation">▶ Replay</button>
-            </div>
-          </div>
-
-          <div class="stage-wrap" id="stageWrap">
-            <canvas id="stageCanvas" width="760" height="420" aria-label="Interactive 3D point cloud preview — drag to orbit"></canvas>
-            <svg id="stageSvg" viewBox="0 0 640 340" role="img" aria-label="Interactive 16-byte GPU point layout inspector" hidden></svg>
-            <div class="stage-hud" id="stageHud"></div>
-            <div class="compare-handle" id="compareHandle" role="slider" tabindex="0" aria-label="Compare split position" aria-valuemin="8" aria-valuemax="92" aria-valuenow="50" hidden></div>
-            <div class="compare-labels" id="compareLabels" hidden>
-              <span class="hud-pill">A · True colour</span>
-              <span class="hud-pill">B · Height (Aurora)</span>
-            </div>
-            <div class="stage-legend" id="stageLegend" aria-hidden="true">
-              <div class="legend-nums"><span>124 m</span><span>169 m</span></div>
-              <div class="legend-bar" id="stageLegendBar"></div>
-            </div>
-            <div class="stage-zoom" id="stageZoom" role="group" aria-label="Viewport zoom">
-              <button type="button" id="zoomIn" title="Zoom in" aria-label="Zoom in">+</button>
-              <button type="button" id="zoomOut" title="Zoom out" aria-label="Zoom out">−</button>
-              <button type="button" id="zoomFit" title="Fit scene" aria-label="Fit scene">Fit</button>
-            </div>
-          </div>
-
-          <div class="stage-extras" id="stageExtras" hidden></div>
-
-          <div class="row tools">
-            <output id="detail" aria-live="polite"></output>
-            <span class="stage-hint" id="stageHint">Drag to orbit · interactive demo</span>
-          </div>
-          <figcaption class="caption" id="caption"></figcaption>
-        </figure>
-      </div>
-
-      <button type="button" class="slide-arrow" id="nextSlide" aria-label="Next capability">›</button>
-    </div>
-  </div>
 </section>
 
-<!-- Section 2: Interactive Annotated Workspace Preview -->
-<section id="preview">
-  <div class="wrap">
-    <div class="row topline">
-      <div>
-        <div class="eyebrow">Workspace spotlight</div>
-        <h2>Everything within reach, nothing in the way</h2>
-      </div>
-      <div class="tabs" id="previewTabs" role="group" aria-label="Workspace region">
-        <button type="button" data-spot="overview" aria-pressed="true">Overview</button>
-        <button type="button" data-spot="rail" aria-pressed="false">1 · Tool rail</button>
-        <button type="button" data-spot="views" aria-pressed="false">2 · View bar</button>
-        <button type="button" data-spot="panel" aria-pressed="false">3 · Colour &amp; Look</button>
-        <button type="button" data-spot="legend" aria-pressed="false">4 · Scale &amp; ramp</button>
-        <button type="button" data-spot="status" aria-pressed="false">5 · Status &amp; CRS</button>
-      </div>
-    </div>
-
-    <div class="preview-layout">
-      <div class="preview-stage" id="previewStage">
-        <img src="images/preview.png" alt="PointCloud View displaying the 16.4M-point Ljubljana true-color RGB COPC dataset streamed directly from the web">
-        <div class="spot-box" id="spotBox" aria-hidden="true"></div>
-        <button type="button" class="hotspot" data-spot="rail" aria-pressed="false" style="left:6.4%;top:26%" aria-label="Inspect left tool rail">1</button>
-        <button type="button" class="hotspot" data-spot="views" aria-pressed="false" style="left:64.6%;top:15.2%" aria-label="Inspect top-right view bar">2</button>
-        <button type="button" class="hotspot" data-spot="panel" aria-pressed="false" style="left:72.4%;top:38%" aria-label="Inspect right datasets and colour panel">3</button>
-        <button type="button" class="hotspot" data-spot="legend" aria-pressed="false" style="left:7.5%;top:83.2%" aria-label="Inspect scale bar">4</button>
-        <button type="button" class="hotspot" data-spot="status" aria-pressed="false" style="left:50%;top:89.2%" aria-label="Inspect status bar">5</button>
-      </div>
-
-      <aside class="preview-card" aria-live="polite">
-        <span class="preview-tag" id="spotTag">Ljubljana, Slovenia · 16.4 M points · True colour</span>
-        <h3 id="spotTitle">Calm dark-mode workspace built for inspection</h3>
-        <p id="spotDesc">PointCloud View keeps the scene front and centre: a compact tool rail on the left, one clean panel on the right, and live detail status along the bottom.</p>
-        <div class="spot-crop" id="spotCrop" hidden>
-          <div class="spot-crop-img" id="spotCropImg" role="img" aria-label="Magnified UI region"></div>
-          <span class="spot-crop-cap" id="spotCropCap"></span>
-        </div>
-        <ul id="spotList">
-          <li><strong>Right-click any point</strong> to measure, start a profile, add a note, clip, slice, or hide its class.</li>
-          <li><strong>Home start page</strong> brings back recent scenes with thumbnails, camera angle, colours, and measurements.</li>
-          <li><strong>Compare mode</strong> splits two open clouds side by side along a draggable divider.</li>
-        </ul>
-        <a class="chip small" href="images/preview.png" target="_blank" rel="noopener">Open full-resolution screenshot ↗</a>
-        <div class="preview-meta">Preview dataset: <code>GKOT_462_100.copc.laz</code> (Slovenia GURS 2023 open LiDAR via AWS Open Data, streamed over HTTPS).</div>
-      </aside>
-    </div>
-  </div>
-</section>
-
-<!-- Section 2b: Verified Benchmarks vs CloudCompare -->
+<!-- Section 2: Verified Benchmarks & Multi-Format Side-by-Side Videos -->
 <section id="benchmarks">
   <div class="wrap">
     <div class="row topline">
@@ -205,19 +88,29 @@ try {
         <h2>Open dense clouds in a second, not a minute</h2>
       </div>
       <div class="tabs" id="benchTabs" role="group" aria-label="Benchmark dataset">
-        <button type="button" data-bench="ahn4" aria-pressed="true">90.1 M pts · AHN4</button>
-        <button type="button" data-bench="ljubljana" aria-pressed="false">16.4 M pts · Ljubljana RGB</button>
-        <button type="button" data-bench="remote" aria-pressed="false">1.64 B pts · Remote HTTPS</button>
+        <button type="button" data-bench="ahn4" aria-pressed="true">90.1 M · AHN4 COPC</button>
+        <button type="button" data-bench="ljubljana" aria-pressed="false">16.4 M · Ljubljana COPC</button>
+        <button type="button" data-bench="laz" aria-pressed="false">16.4 M · Plain LAZ</button>
+        <button type="button" data-bench="las" aria-pressed="false">16.4 M · Plain LAS</button>
+        <button type="button" data-bench="remote" aria-pressed="false">1.64 B · Remote HTTPS</button>
       </div>
     </div>
 
     <div class="bench-video-card">
+      <div class="bench-video-top">
+        <div class="video-tabs" id="videoTabs" role="group" aria-label="Comparison video format">
+          <button type="button" data-video="copc" aria-pressed="true">COPC (.copc.laz)</button>
+          <button type="button" data-video="laz" aria-pressed="false">Plain LAZ (.laz)</button>
+          <button type="button" data-video="las" aria-pressed="false">Plain LAS (.las)</button>
+        </div>
+        <span class="video-badge">Real-time 1× capture</span>
+      </div>
       <video id="benchVideo" controls playsinline preload="metadata" poster="images/comparison-poster.jpg">
-        <source src="images/comparison.mp4" type="video/mp4">
+        <source id="benchVideoSrc" src="images/comparison.mp4" type="video/mp4">
       </video>
       <div class="bench-video-cap">
-        <strong>Real-time 1× side-by-side recording</strong>
-        <span><code>GKOT_462_100.copc.laz</code> · 16.4M pts · 154.3 MB · Ljubljana true-colour RGB · warm OS cache</span>
+        <strong id="benchVideoTitle">COPC streaming · PointCloud View vs CloudCompare</strong>
+        <span id="benchVideoMeta"><code>GKOT_462_100.copc.laz</code> · 16.4M pts · 154.3 MB · Ljubljana RGB · warm OS cache</span>
       </div>
     </div>
 
@@ -275,7 +168,56 @@ try {
   </div>
 </section>
 
-<!-- Section 3: Supported Formats & Interactive Palette Gallery -->
+<!-- Section 3: Interactive Annotated Workspace Preview -->
+<section id="preview">
+  <div class="wrap">
+    <div class="row topline">
+      <div>
+        <div class="eyebrow">Workspace spotlight</div>
+        <h2>Everything within reach, nothing in the way</h2>
+      </div>
+      <div class="tabs" id="previewTabs" role="group" aria-label="Workspace region">
+        <button type="button" data-spot="overview" aria-pressed="true">Overview</button>
+        <button type="button" data-spot="rail" aria-pressed="false">1 · Tool rail</button>
+        <button type="button" data-spot="views" aria-pressed="false">2 · View bar</button>
+        <button type="button" data-spot="panel" aria-pressed="false">3 · Colour &amp; Look</button>
+        <button type="button" data-spot="legend" aria-pressed="false">4 · Scale bar</button>
+        <button type="button" data-spot="status" aria-pressed="false">5 · Status bar</button>
+      </div>
+    </div>
+
+    <div class="preview-layout">
+      <div class="preview-stage" id="previewStage">
+        <img src="images/preview.png" alt="PointCloud View displaying the 16.4M-point Ljubljana true-color RGB COPC dataset streamed directly from the web">
+        <div class="spot-box" id="spotBox" aria-hidden="true"></div>
+        <button type="button" class="hotspot" data-spot="rail" aria-pressed="false" style="left:6.4%;top:26%" aria-label="Inspect left tool rail">1</button>
+        <button type="button" class="hotspot" data-spot="views" aria-pressed="false" style="left:64.6%;top:15.2%" aria-label="Inspect top-right view bar">2</button>
+        <button type="button" class="hotspot" data-spot="panel" aria-pressed="false" style="left:72.4%;top:38%" aria-label="Inspect right datasets and colour panel">3</button>
+        <button type="button" class="hotspot" data-spot="legend" aria-pressed="false" style="left:7.5%;top:83.2%" aria-label="Inspect scale bar">4</button>
+        <button type="button" class="hotspot" data-spot="status" aria-pressed="false" style="left:50%;top:89.2%" aria-label="Inspect status bar">5</button>
+      </div>
+
+      <aside class="preview-card" aria-live="polite">
+        <span class="preview-tag" id="spotTag">Ljubljana, Slovenia · 16.4 M points · True colour</span>
+        <h3 id="spotTitle">Calm dark-mode workspace built for inspection</h3>
+        <p id="spotDesc">PointCloud View streams this 16.4M-point true-color RGB city scan straight from the web: a compact tool rail on the left, one clean panel on the right, and live detail status along the bottom.</p>
+        <div class="spot-crop" id="spotCrop" hidden>
+          <div class="spot-crop-img" id="spotCropImg" role="img" aria-label="Magnified UI region"></div>
+          <span class="spot-crop-cap" id="spotCropCap"></span>
+        </div>
+        <ul id="spotList">
+          <li><strong>Right-click any point</strong> to measure, start a profile, add a note, clip, slice, or hide its class.</li>
+          <li><strong>Home start page</strong> brings back recent scenes with thumbnails, camera angle, colours, and measurements.</li>
+          <li><strong>Compare mode</strong> splits two open clouds side by side along a draggable divider.</li>
+        </ul>
+        <a class="chip small" href="images/preview.png" target="_blank" rel="noopener">Open full-resolution screenshot ↗</a>
+        <div class="preview-meta">Preview dataset: <code>GKOT_462_100.copc.laz</code> (Slovenia GURS 2023 open LiDAR via AWS Open Data, streamed over HTTPS).</div>
+      </aside>
+    </div>
+  </div>
+</section>
+
+<!-- Section 4: Supported Formats & Interactive Palette Gallery -->
 <section id="formats" class="wrap">
   <div class="eyebrow">Supported formats &amp; colours</div>
   <h2>Open local files, tile folders, or cloud links</h2>
@@ -358,7 +300,7 @@ try {
         <button type="button" class="toggle-chip" id="palReverse" aria-pressed="false">Reverse</button>
         <button type="button" class="toggle-chip" id="palStepped" aria-pressed="false">Stepped (8)</button>
         <button type="button" class="toggle-chip" id="palRepeat" aria-pressed="false">Repeat ×3</button>
-        <button type="button" class="chip small" id="palTry3d">Preview in 3D ↑</button>
+        <button type="button" class="chip small" id="palTry3d">Preview in 3D ↓</button>
       </div>
     </div>
 
@@ -378,7 +320,7 @@ try {
   </div>
 </section>
 
-<!-- Section 4: Get Started, Interactive CLI Snippet & Shortcuts -->
+<!-- Section 5: Get Started, Interactive CLI Snippet & Shortcuts -->
 <section id="get-started">
   <div class="wrap">
     <div class="eyebrow">Get started</div>
@@ -468,7 +410,83 @@ try {
   </div>
 </section>
 
-<!-- Section 5: Searchable Guide & FAQ -->
+<!-- Section 6: Under the Hood (Interactive Concept Demos) -->
+<section id="under-the-hood">
+  <div class="wrap">
+    <div class="eyebrow">Under the hood · Interactive demos</div>
+    <h2>How PointCloud View stays fast</h2>
+
+    <div class="showcase" id="showcase" tabindex="0" aria-roledescription="carousel" aria-label="PointCloud View interactive architecture demos">
+      <div class="slide-bar">
+        <div class="slide-pills" id="slidePills" role="tablist" aria-label="Architecture demos"></div>
+        <span class="slide-counter" id="slideCounter" aria-live="polite">1 / 4</span>
+      </div>
+
+      <div class="slide-stage">
+        <button type="button" class="slide-arrow" id="prevSlide" aria-label="Previous demo">‹</button>
+
+        <div class="slide-body">
+          <div class="slide-copy">
+            <div class="eyebrow" id="slideTag">01 / Instant open</div>
+            <h2 id="slideTitle">Streaming octree, whatever the size</h2>
+            <p id="slideDesc">Only the header and first octree page are read before the window appears. Background threads decode the nodes nearest your camera first.</p>
+            <div class="slide-chips" id="slideChips"></div>
+            <div class="slide-footer-cta">
+              <a href="#preview" class="chip small" id="slideAction">Explore workspace ↑</a>
+            </div>
+            <div class="slide-dots-mobile">
+              <button type="button" class="slide-arrow" id="prevSlideMobile" aria-label="Previous demo">‹</button>
+              <span class="slide-counter" id="slideMobileCounter">1 / 4</span>
+              <button type="button" class="slide-arrow" id="nextSlideMobile" aria-label="Next demo">›</button>
+            </div>
+          </div>
+
+          <figure class="mapbox" id="explore">
+            <div class="band">
+              <div class="options" id="modes" role="group" aria-label="Interactive mode"></div>
+              <div class="band-right">
+                <select id="subSelect" aria-label="Option"></select>
+                <button type="button" class="replay-btn" id="replayBtn" aria-label="Replay animation">▶ Replay</button>
+              </div>
+            </div>
+
+            <div class="stage-wrap" id="stageWrap">
+              <canvas id="stageCanvas" width="760" height="420" aria-label="Interactive 3D point cloud diagram — drag to orbit"></canvas>
+              <svg id="stageSvg" viewBox="0 0 640 340" role="img" aria-label="Interactive 16-byte GPU point layout inspector" hidden></svg>
+              <div class="stage-hud" id="stageHud"></div>
+              <div class="compare-handle" id="compareHandle" role="slider" tabindex="0" aria-label="Compare split position" aria-valuemin="8" aria-valuemax="92" aria-valuenow="50" hidden></div>
+              <div class="compare-labels" id="compareLabels" hidden>
+                <span class="hud-pill">A · True colour</span>
+                <span class="hud-pill">B · Height (Aurora)</span>
+              </div>
+              <div class="stage-legend" id="stageLegend" aria-hidden="true">
+                <div class="legend-nums"><span>124 m</span><span>169 m</span></div>
+                <div class="legend-bar" id="stageLegendBar"></div>
+              </div>
+              <div class="stage-zoom" id="stageZoom" role="group" aria-label="Viewport zoom">
+                <button type="button" id="zoomIn" title="Zoom in" aria-label="Zoom in">+</button>
+                <button type="button" id="zoomOut" title="Zoom out" aria-label="Zoom out">−</button>
+                <button type="button" id="zoomFit" title="Fit scene" aria-label="Fit scene">Fit</button>
+              </div>
+            </div>
+
+            <div class="stage-extras" id="stageExtras" hidden></div>
+
+            <div class="row tools">
+              <output id="detail" aria-live="polite"></output>
+              <span class="stage-hint" id="stageHint">Drag to orbit · interactive 3D</span>
+            </div>
+            <figcaption class="caption" id="caption"></figcaption>
+          </figure>
+        </div>
+
+        <button type="button" class="slide-arrow" id="nextSlide" aria-label="Next demo">›</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Section 7: Searchable Guide & FAQ -->
 <section id="guide" class="wrap">
   <div class="row topline">
     <div>

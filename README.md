@@ -50,15 +50,17 @@ No Python, Conda, or extra runtime DLLs are needed. Prefer the optional `Create 
 
 [![Side-by-side real-time comparison: PointCloud View vs CloudCompare opening 16.4M-point Ljubljana RGB COPC](docs/images/comparison-poster.jpg)](https://mustafamohammedain.github.io/PointCloud-View/#benchmarks)
 
-<p align="center"><em>▶ <a href="https://mustafamohammedain.github.io/PointCloud-View/#benchmarks">Watch the real-time 1× side-by-side video on the live showcase ↗</a></em></p>
+<p align="center"><em>▶ <a href="https://mustafamohammedain.github.io/PointCloud-View/#benchmarks">Watch the real-time 1× side-by-side videos (COPC, plain LAZ &amp; plain LAS) on the live showcase ↗</a></em></p>
 
 Time to first interactive frame and peak RAM measured on warm OS cache (**PointCloud View 0.4.8** vs **CloudCompare 2.14.beta (11-15-2026)**):
 
-| Dataset (COPC) | PointCloud View open | CloudCompare open | Speedup | PointCloud View peak RAM | CloudCompare peak RAM | RAM saved |
-|---|---:|---:|---:|---:|---:|---:|
-| **Netherlands AHN4** (`C_01CZ1`, 90.1M pts, 474.9 MB) | **1.12 s** | 47.83 s | **42.7×** | **384.4 MB** | 5,659.9 MB | **−93.2%** |
-| **Ljubljana RGB** (`GKOT_462_100`, 16.4M pts, 154.3 MB) | **1.19 s** | 11.13 s | **9.4×** | **622.3 MB** | 973.4 MB | **−36.1%** |
-| **Colorado I-70A** (1.64B pts, remote HTTPS) | **0.78 s** | N/A (full file) | — | **255.5 MB** | — | — |
+| Dataset | Format | PointCloud View open | CloudCompare open | Speedup | PointCloud View peak RAM | CloudCompare peak RAM |
+|---|---|---:|---:|---:|---:|---:|
+| **Netherlands AHN4** (`C_01CZ1`, 90.1M pts, 474.9 MB) | COPC | **1.12 s** | 47.83 s | **42.7×** | **384.4 MB** | 5,659.9 MB (−93.2%) |
+| **Ljubljana RGB** (`GKOT_462_100`, 16.4M pts, 154.3 MB) | COPC | **1.19 s** | 11.13 s | **9.4×** | **622.3 MB** | 973.4 MB (−36.1%) |
+| **Ljubljana RGB** (16.4M pts, 148.9 MB) | Plain LAZ | **2.41 s** | 10.26 s | **4.3×** | 1,119.1 MB | 970.1 MB |
+| **Ljubljana RGB** (16.4M pts, 593.8 MB) | Plain LAS | **0.74 s** | 3.75 s | **5.1×** | 1,108.8 MB | 968.7 MB |
+| **Colorado I-70A** (1.64B pts, remote HTTPS) | COPC | **0.78 s** | N/A (full file) | — | **255.5 MB** | — |
 
 *Hardware: Intel Core i7-11800H · NVIDIA GeForce RTX 3080 Laptop 8 GB · 32 GB RAM · Windows 11. CloudCompare timed with `-SILENT -O -GLOBAL_SHIFT AUTO` (excludes dialog clicks and GL upload). Public test files: [AHN4](https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/NL/AHN/AHN4_2020-2022/copc/C_01CZ1.copc.laz), [Ljubljana](https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/SI/GURS/CLSS_2023/copc/GKOT_462_100.copc.laz), [I-70A](https://arpa-i-insights.s3.us-west-2.amazonaws.com/lidar/v1/data/I70A/Dissemination/L3_unified_copc/I70A.copc.laz).*
 
