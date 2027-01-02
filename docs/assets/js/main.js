@@ -419,48 +419,48 @@ const SLIDES = [
   {
     id: 'octree',
     tab: 'Streaming Octree',
-    tag: '01 / Instant open',
-    title: 'Open huge clouds at once',
-    desc: 'Only the header and first octree page are read before the window appears. Background threads decode the nodes closest to your camera first.',
+    tag: '01 / Streaming',
+    title: 'See how a point cloud loads',
+    desc: 'Switch between COPC and plain LAS to see the difference. COPC shows an overview first, then brings in finer detail near the camera. Plain LAS needs a full read before the first view.',
     chips: ['Header + root first', 'Priority LOD queue', 'COPC & Potree 2.0'],
     actionHref: '#preview',
-    actionText: 'Explore workspace ↓',
+    actionText: 'Tour the workspace ↑',
     modes: [['stream', 'COPC / Potree Stream'], ['full', 'Plain LAS / LAZ']],
     sub: [['mid', 'Mid-range'], ['overview', 'Overview'], ['close', 'Close-up']]
   },
   {
     id: 'colour',
     tab: 'OKLab Palettes & Look',
-    tag: '02 / Perceptual shading',
-    title: '19 OKLab ramps, shading & noise filter',
-    desc: 'Colours blend in OKLab perceptual space so gradients never turn muddy. Add depth shading, relief light, contour lines, or hide lonely outlier points on the GPU.',
-    chips: ['12 own + 7 classic ramps', 'Depth & relief shading', 'Hide lonely points'],
+    tag: '02 / Colour and shading',
+    title: 'Read the shape of the ground',
+    desc: 'Colour the scene by height, then add relief shading or contours. Try hiding isolated points to see the surfaces more clearly.',
+    chips: ['12 original + 7 classic', 'Depth & relief shading', 'Hide lonely points'],
     actionHref: '#palettes',
-    actionText: 'Browse all 19 palettes ↓',
+    actionText: 'Explore all 19 palettes ↑',
     modes: [['height', 'Height'], ['shaded', 'Depth + Relief'], ['contours', 'Contours'], ['clean', 'Hide Noise']],
     sub: RAMPS.map(r => [r.id, r.name])
   },
   {
     id: 'tools',
     tab: 'Tools & Compare',
-    tag: '03 / Measure, profile & compare',
-    title: 'Inspect, slice & compare side by side',
-    desc: 'Measure 3D distance, slope, area and 3-point circles, extract live elevation profiles, slice by height, or drag a divider between two datasets.',
-    chips: ['3D distance & slope', 'Linked profile chart', 'Draggable compare'],
-    actionHref: '#get-started',
-    actionText: 'Keyboard shortcuts ↓',
+    tag: '03 / Inspection',
+    title: 'Follow a feature through the scan',
+    desc: 'Click a point on the profile, move a height slice through the scene or drag the divider to compare true colour with elevation.',
+    chips: ['3D distance & slope', 'Linked profile chart', 'Split view'],
+    actionHref: '#preview',
+    actionText: 'Explore the workspace ↑',
     modes: [['measure', 'Measure (M)'], ['profile', 'Profile (P)'], ['slice', 'Height Slice (H)'], ['compare', 'Compare']],
     sub: [['orbit', 'Auto-orbit'], ['still', 'Still camera']]
   },
   {
     id: 'packed',
     tab: '16-Byte GPU Points',
-    tag: '04 / Exact & compact',
-    title: 'No jitter, even with UTM coordinates',
-    desc: 'Each point takes just 16 bytes on the graphics card. Positions store 21 bits per axis relative to their octree node, delivering millimetre precision on multi-kilometre scenes.',
+    tag: '04 / GPU rendering',
+    title: 'Keep fine detail at large coordinates',
+    desc: 'The viewer stores positions relative to small sections of the cloud. This reduces visible jitter in UTM coordinates while keeping each point to 16 bytes on the GPU.',
     chips: ['16 bytes / point', '21 bits per axis', 'Dots before discs'],
     actionHref: '#guide',
-    actionText: 'Read architecture FAQ ↓',
+    actionText: 'Read the technical guide ↓',
     modes: [['layout', '16-Byte Layout'], ['precision', '21-Bit Precision'], ['discs', 'Dots vs Discs']],
     sub: [['w0', 'Word 0 (x, y)'], ['w1', 'Word 1 (y, z)'], ['w2', 'Word 2 (RGB, class)'], ['w3', 'Word 3 (I, gap, ret)']]
   }
@@ -825,7 +825,7 @@ function renderCanvasFrame() {
     ctx.beginPath(); ctx.roundRect(bx, by, bw * streamProgress, 8 * scaleD, 99); ctx.fill();
     ctx.fillStyle = '#9aaab3';
     ctx.font = `500 ${Math.round(11.5 * scaleD)}px Geist, monospace`;
-    ctx.fillText('Convert to COPC to stream the first frame instantly', rw / 2, by + 28 * scaleD);
+    ctx.fillText('Convert to COPC to stream a first view', rw / 2, by + 28 * scaleD);
     ctx.restore();
   }
 
@@ -864,7 +864,7 @@ function renderPackedSvg() {
   if (activeMode === 'layout') {
     const words = [
       { idx: 0, title: 'w[0] · 32 bits', segs: [{ label: 'x (21 bits)', w: 354, c: '#fa1228' }, { label: 'y low (11b)', w: 186, c: '#0ea5e9' }], desc: 'Local node X coordinate (0..2,097,151) + lower 11 bits of Y.' },
-      { idx: 1, title: 'w[1] · 32 bits', segs: [{ label: 'y high (10b)', w: 170, c: '#0ea5e9' }, { label: 'z (21 bits)', w: 354, c: '#10b981' }, { label: '1b', w: 16, c: '#64748b' }], desc: 'Upper 10 bits of Y + 21-bit local Z coordinate (no UTM jitter).' },
+      { idx: 1, title: 'w[1] · 32 bits', segs: [{ label: 'y high (10b)', w: 170, c: '#0ea5e9' }, { label: 'z (21 bits)', w: 354, c: '#10b981' }, { label: '1b', w: 16, c: '#64748b' }], desc: 'Upper 10 bits of Y + 21-bit local Z coordinate (reduced jitter).' },
       { idx: 2, title: 'w[2] · 32 bits', segs: [{ label: 'R (8b)', w: 135, c: '#ef4444' }, { label: 'G (8b)', w: 135, c: '#22c55e' }, { label: 'B (8b)', w: 135, c: '#3b82f6' }, { label: 'class (8b)', w: 135, c: '#a855f7' }], desc: 'Packed RGB colour bytes and LAS 1.4 classification code.' },
       { idx: 3, title: 'w[3] · 32 bits', segs: [{ label: 'intensity (16 bits)', w: 270, c: '#eab308' }, { label: 'gap (8b)', w: 135, c: '#14b8a6' }, { label: 'ret 4b', w: 67, c: '#f97316' }, { label: 'n 4b', w: 68, c: '#ec4899' }], desc: '16-bit intensity, 8-bit neighbour gap code, return number, return count.' }
     ];
@@ -888,7 +888,7 @@ function renderPackedSvg() {
     out += `<rect x="30" y="284" width="580" height="42" rx="8" fill="var(--pale)" stroke="var(--red)" stroke-width="1.2"/>`;
     out += `<text x="44" y="309" fill="var(--ink)" font-size="11.5" font-weight="600">${cur.title}: ${cur.desc}</text>`;
     el('detail').textContent = `${cur.title} selected · 16 bytes/point on GPU`;
-    el('caption').innerHTML = '<b>src/packed.rs:</b> Click any word to inspect how coordinates, colour, class, intensity, and gap codes pack into 128 bits.';
+    el('caption').innerHTML = 'Select a word to see how the viewer fits coordinates, colour and other attributes into 128 bits.';
   } else if (activeMode === 'precision') {
     out += '<text x="32" y="32" fill="var(--ink)" font-size="14" font-weight="700">Quantization step on a 3 km octree root node</text>';
     out += '<rect x="32" y="54" width="276" height="236" rx="10" fill="var(--tile-idle)" stroke="var(--tile-stroke)" stroke-width="1.4"/>';
@@ -908,7 +908,7 @@ function renderPackedSvg() {
     }
     out += '<text x="352" y="268" fill="var(--ink)" font-size="11" font-weight="600">Halves again at every deeper level</text>';
     el('detail').textContent = '21 bits/axis · 2,097,152 steps · 1.4 mm at 3 km root';
-    el('caption').innerHTML = '<b>No UTM jitter:</b> Positions stay node-local until the GPU projects them relative to the camera.';
+    el('caption').innerHTML = 'The GPU calculates positions relative to the camera to reduce visible jitter.';
   } else {
     out += '<text x="32" y="32" fill="var(--ink)" font-size="14" font-weight="700">Adaptive primitives: dots before discs</text>';
     out += '<rect x="32" y="54" width="276" height="236" rx="10" fill="#0a1318" stroke="#293237" stroke-width="1.4"/>';
@@ -918,7 +918,7 @@ function renderPackedSvg() {
         out += `<rect x="${56 + c * 12}" y="${108 + r * 12}" width="3" height="3" fill="#2bd98a"/>`;
       }
     }
-    out += '<text x="52" y="266" fill="#9aaab3" font-size="11">Several× faster on Vulkan GPUs</text>';
+    out += '<text x="52" y="266" fill="#9aaab3" font-size="11">Less GPU work in dense regions</text>';
     out += '<rect x="332" y="54" width="276" height="236" rx="10" fill="#0a1318" stroke="#293237" stroke-width="1.4"/>';
     out += '<text x="352" y="82" fill="#4cc9f5" font-size="12" font-weight="700">Close / sparse · discs</text>';
     for (let r = 0; r < 5; r++) {
@@ -928,7 +928,7 @@ function renderPackedSvg() {
     }
     out += '<text x="352" y="266" fill="#9aaab3" font-size="11">Sized from the 8-bit gap code</text>';
     el('detail').textContent = 'Dots where spacing ≤ 1 px · discs close up';
-    el('caption').innerHTML = '<b>Fast by default:</b> Dense regions skip disc expansion entirely, keeping frame times low.';
+    el('caption').innerHTML = 'Where points are close enough to cover the screen, the viewer draws dots to reduce GPU work.';
   }
   svg.innerHTML = out;
   all('#stageSvg .hit').forEach(g => {
@@ -977,7 +977,7 @@ function renderExtras() {
     const bi = Math.max(0, Math.min(len - 1, Math.round(profileT * (len - 1))));
     const mx = profileT * 600;
     const my = 86 - PROFILE_SAMPLES[bi] * 70;
-    box.innerHTML = `<svg class="profile-svg" id="profSvg" viewBox="0 0 600 96" aria-label="Interactive elevation profile"><path d="M0,86 L600,86" stroke="#293237" stroke-width="1"/><path d="${d} L600,86 L0,86 Z" fill="rgba(240,182,87,0.16)"/><path d="${d}" fill="none" stroke="#f0b657" stroke-width="2.2"/><line x1="${mx}" y1="6" x2="${mx}" y2="86" stroke="#fa1228" stroke-dasharray="3 3"/><circle cx="${mx}" cy="${my}" r="5" fill="#fa1228" stroke="#fff" stroke-width="1.5"/><text x="8" y="16" fill="#9aaab3" font-size="11" font-family="Geist, monospace">Real section across stadium &amp; tree belts — click to move 3D marker</text></svg>`;
+    box.innerHTML = `<svg class="profile-svg" id="profSvg" viewBox="0 0 600 96" aria-label="Interactive elevation profile"><path d="M0,86 L600,86" stroke="#293237" stroke-width="1"/><path d="${d} L600,86 L0,86 Z" fill="rgba(240,182,87,0.16)"/><path d="${d}" fill="none" stroke="#f0b657" stroke-width="2.2"/><line x1="${mx}" y1="6" x2="${mx}" y2="86" stroke="#fa1228" stroke-dasharray="3 3"/><circle cx="${mx}" cy="${my}" r="5" fill="#fa1228" stroke="#fff" stroke-width="1.5"/><text x="8" y="16" fill="#9aaab3" font-size="11" font-family="Geist, monospace">Sample profile · click to move the 3D marker</text></svg>`;
     const psvg = el('profSvg');
     const moveProf = e => {
       const r = psvg.getBoundingClientRect();
@@ -1055,17 +1055,17 @@ function renderSlide(idx, restartAnim) {
 function syncSlideDetail() {
   const s = SLIDES[slideIndex];
   if (s.id === 'octree') {
-    el('detail').textContent = activeMode === 'stream' ? 'Range-request octree · instant first frame' : 'Full-file decode · waits until 100%';
+    el('detail').textContent = activeMode === 'stream' ? 'Streaming · overview first' : 'Full-file decode · waits until 100%';
     el('caption').innerHTML = activeMode === 'stream'
-      ? '<b>COPC / Potree 2.0:</b> Fine nodes stream in around the camera focus while distant points stay coarse.'
-      : '<b>Plain LAS / LAZ:</b> All points must decode before the first frame appears. Use COPC Converter for instant opens.';
+      ? 'Choose a closer view to see how COPC and Potree prioritise nearby points.'
+      : 'Plain LAS and LAZ files must be read from start to finish before the scene appears.';
   } else if (s.id === 'colour') {
     const r = RAMPS.find(x => x.id === activeRamp) || RAMPS[0];
     el('detail').textContent = `Palette: ${r.name} · ${r.stops.length} OKLab stops`;
-    el('caption').innerHTML = '<b>Perceptual OKLab:</b> Choose any of the 19 ramps from the dropdown above and drag to orbit.';
+    el('caption').innerHTML = 'Select a palette, then drag to view the terrain from another angle.';
   } else if (s.id === 'tools') {
     el('detail').textContent = activeMode === 'measure' ? 'Measure · 3D distance, slope, area & 3-pt circle' : activeMode === 'profile' ? 'Profile · click chart to jump to point' : activeMode === 'slice' ? 'Height slice · drag slider to cut elevations' : 'Compare · drag red handle left or right';
-    el('caption').innerHTML = '<b>Interactive tools:</b> All cuts, slices, and colour rules run directly on the graphics card.';
+    el('caption').innerHTML = 'In the desktop app, the graphics card handles clipping, height slices and colour changes.';
   }
 }
 
@@ -1075,7 +1075,7 @@ function animateLoop(ts) {
   lastFrameTime = ts;
 
   const s = SLIDES[slideIndex];
-  if (s.id !== 'packed' && !document.hidden) {
+  if (el('under-the-hood').open && s.id !== 'packed' && !document.hidden) {
     let dirty = false;
     if (autoSpin && !dragging && !reducedMotion()) {
       yaw += dt * 0.14;
@@ -1087,7 +1087,7 @@ function animateLoop(ts) {
     }
     if (dirty) renderCanvasFrame();
   }
-  requestAnimationFrame(animateLoop);
+  if (demoFold.open) demoAnimation = requestAnimationFrame(animateLoop);
 }
 
 /* Canvas orbit, zoom & compare drag */
@@ -1157,68 +1157,68 @@ window.addEventListener('resize', () => {
 const SPOTS = {
   overview: {
     tag: 'Ljubljana, Slovenia · 16.4 M points · True colour',
-    title: 'Calm dark-mode workspace built for inspection',
-    desc: 'PointCloud View streams this 16.4M-point true-color RGB city scan straight from the web: a compact tool rail on the left, one clean panel on the right, and live detail status along the bottom.',
+    title: 'Explore the Ljubljana scan',
+    desc: 'This 16.4-million-point cloud streams over HTTPS. Select a numbered marker to explore the tools.',
     bullets: [
-      '<strong>Right-click any point</strong> to measure, start a profile, add a note, clip, slice, or hide its class.',
-      '<strong>Home start page</strong> brings back recent scenes with thumbnails, camera angle, colours, and measurements.',
-      '<strong>Compare mode</strong> splits two open clouds side by side along a draggable divider.'
+      '<strong>Right-click a point</strong> to start a measurement or leave a note.',
+      '<strong>Compare</strong> two point clouds side by side with a draggable divider.',
+      'Press <strong>Home</strong> to reopen a recent scene with its view, colours and measurements.'
     ],
     rect: null,
     crop: null
   },
   rail: {
     tag: '1 · Left tool rail',
-    title: 'Action tools open in compact cards beside the rail',
-    desc: 'Move/inspect, measure, elevation profile, notes, classes, clipping box, height slice, and look-through live along one tidy strip.',
+    title: 'Measure a feature in place',
+    desc: 'Right-click the point you want to inspect, or choose a tool on the left. Its settings and results appear beside it.',
     bullets: [
-      '<strong>Measure (M):</strong> distance, path, area, and 3-point circle diameter.',
-      '<strong>Profile (P):</strong> cross-sections along straight lines or bent measured paths.',
-      '<strong>Notes (N):</strong> auto-saved to <code>&lt;name&gt;.inspection.json</code>.'
+      '<strong>Measure (M)</strong> gives you distance, slope and area. Pick three points around a pipe to estimate its diameter.',
+      '<strong>Profile (P)</strong> cuts a section across a road or follows a path around bends.',
+      '<strong>Notes (N)</strong> saves the location and an optional view so you can return to it.'
     ],
     rect: { l: '1.3%', t: '7.5%', w: '4.2%', h: '39.5%' },
     crop: { size: '950% auto', pos: '1.2% 16%', cap: 'Left rail · Move, Measure, Profile, Notes, Slice, Clip' }
   },
   views: {
     tag: '2 · View controls',
-    title: 'One-click camera snaps & clean viewport mode',
-    desc: 'Jump straight to Fit, Plan, Front, Side, toggle parallel projection, or hide all panels for distraction-free viewing.',
+    title: 'Check a façade straight on',
+    desc: 'Switch from plan to front or side view. Use parallel projection to remove perspective when you inspect a wall or roof.',
     bullets: [
-      'Keyboard equivalents: <code>F</code>, <code>1</code>, <code>2</code>, <code>3</code>, <code>O</code>, and <code>Space</code>.',
-      'Parallel view makes architectural walls, facades, and profiles easy to read.'
+      'Use <code>1</code>, <code>2</code> and <code>3</code> for plan, front and side. Press <code>O</code> for parallel projection.',
+      'Press <code>F</code> to fit the whole scene or <code>Space</code> to hide the panels.'
     ],
     rect: { l: '56%', t: '7.5%', w: '17.2%', h: '5.2%' },
     crop: { size: '340% auto', pos: '79% 9.8%', cap: 'View bar · Fit, Plan, Front, Side, Ortho, Clean view' }
   },
   panel: {
     tag: '3 · Datasets, Colour & Look',
-    title: 'All visual controls in one focused panel',
-    desc: 'Manage multiple open clouds, switch colour modes and OKLab palettes, enable depth shading, relief light, contours, or hide lonely noise points.',
+    title: 'See where flight lines overlap',
+    desc: 'Colour by flight line when the data supports it. To separate two point clouds in the same scene, colour by dataset.',
     bullets: [
-      'Colour by true colour, height, height + intensity, intensity, class, return, flight line, scan angle, or dataset.',
-      'Advanced settings stay tucked away until you need custom budgets or COPC hints.'
+      'Switch to height, intensity, class or return to inspect the same feature in different ways.',
+      'Use relief shading and contours to reveal changes in terrain. Hide isolated points to reduce visual clutter.'
     ],
     rect: { l: '75.2%', t: '7%', w: '23.8%', h: '86.5%' },
     crop: { size: '240% auto', pos: '99% 38%', cap: 'Right panel · Datasets, 9 colour modes, 19 OKLab palettes' }
   },
   legend: {
     tag: '4 · Scale bar',
-    title: 'Live scale bar in dataset units',
-    desc: 'Reads directly in the dataset’s own units (here metres) and adapts smoothly as you zoom or switch to parallel projection.',
+    title: 'Keep distances in perspective',
+    desc: 'The scale bar updates as you zoom and uses the units of your point cloud. This scan uses metres.',
     bullets: [
-      'Displays <code>≈ 100 m</code> right over the scene for instant spatial context.',
-      'When colouring by height, the active OKLab colour ramp appears right beside it.'
+      'Use the bar as a quick size reference. Pick two points with <strong>Measure</strong> for a distance reading.',
+      'Colour by height to see the elevation legend beside the scale.'
     ],
     rect: { l: '1.5%', t: '88.2%', w: '12.5%', h: '4.8%' },
-    crop: { size: '420% auto', pos: '1.5% 96%', cap: 'Scale bar · adapts live in metres or survey feet' }
+    crop: { size: '420% auto', pos: '1.5% 96%', cap: 'Scale bar · adapts live in metres or US survey feet' }
   },
   status: {
     tag: '5 · Status bar & detail',
-    title: 'Coordinate readout, CRS & live detail state',
-    desc: 'Shows hovered point coordinates, coordinate system status, points currently in view, and whether rendering reached Full detail.',
+    title: 'Check how much detail is visible',
+    desc: 'Hover over a point to read its coordinates. The status bar also shows the coordinate system, visible point count and current level of detail.',
     bullets: [
-      'Here: <strong>10.1 M points in view · Full detail</strong> streamed over HTTPS.',
-      'Flags coordinate system mismatches automatically when combining datasets.'
+      'This view has <strong>10.1 million points</strong> on screen at <strong>Full detail</strong>.',
+      'If the datasets declare different coordinate systems, the viewer flags the mismatch.'
     ],
     rect: { l: '0.5%', t: '94%', w: '99%', h: '5.5%' },
     crop: { size: '220% auto', pos: '62% 100%', cap: 'Status bar · 10.1 M points in view, Full detail' }
@@ -1272,7 +1272,7 @@ function renderPaletteGallery() {
   });
   const cur = RAMPS.find(r => r.id === galRamp) || RAMPS[0];
   el('palActiveName').textContent = cur.name;
-  el('palActiveMeta').textContent = `${cur.group === 'own' ? 'Original palette' : 'Classic ramp'} · OKLab blended (${cur.stops.length} stops) · matches src/colour.rs`;
+  el('palActiveMeta').textContent = `${cur.group === 'own' ? 'Original palette' : 'Classic ramp'} · ${cur.stops.length} stops blended in OKLab`;
   el('palPreviewBar').style.background = rampCssGradient(cur.id, galOpts);
 }
 [['palReverse', 'reverse'], ['palStepped', 'stepped'], ['palRepeat', 'repeat']].forEach(([id, key]) => {
@@ -1283,6 +1283,7 @@ function renderPaletteGallery() {
   };
 });
 el('palTry3d').onclick = () => {
+  el('under-the-hood').open = true;
   activeRamp = galRamp;
   renderSlide(1, false);
   el('subSelect').value = galRamp;
@@ -1296,18 +1297,18 @@ el('palTry3d').onclick = () => {
  * -------------------------------------------------------------------------- */
 const CLI_SNIPPETS = {
   open: {
-    raw: '"PointCloud View.exe" site.copc.laz corridor.vpc survey.e57',
-    html: `<span class="tok-prompt">$ </span><span class="tok-cmd">"PointCloud View.exe"</span> <span class="tok-str">site.copc.laz</span> <span class="tok-str">corridor.vpc</span> <span class="tok-str">survey.e57</span>\n<span class="tok-comment"># Opens all files, folders, or links together in one shared scene</span>`,
+    raw: '"PointCloud-View.exe" site.copc.laz corridor.vpc scan.e57',
+    html: `<span class="tok-prompt">$ </span><span class="tok-cmd">"PointCloud-View.exe"</span> <span class="tok-str">site.copc.laz</span> <span class="tok-str">corridor.vpc</span> <span class="tok-str">scan.e57</span>\n<span class="tok-comment"># Opens all files, folders, or links together in one shared scene</span>`,
     note: 'Pass one or more local files, tile folders, .vpc catalogs, or remote URLs to combine them in one window.'
   },
   info: {
-    raw: '"PointCloud View.exe" --info https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/SI/GURS/CLSS_2023/copc/GKOT_462_100.copc.laz',
-    html: `<span class="tok-prompt">$ </span><span class="tok-cmd">"PointCloud View.exe"</span> <span class="tok-flag">--info</span> <span class="tok-str">https://.../GKOT_462_100.copc.laz</span>\n<span class="tok-comment">Cloud:         https://.../GKOT_462_100.copc.laz\nFormat:        COPC\nPoints:        16,385,982\nCoordinates:   no coordinate system\nOctree:        streamable octree nodes\nOpened in:     under 1 s</span>`,
+    raw: '"PointCloud-View.exe" --info https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/SI/GURS/CLSS_2023/copc/GKOT_462_100.copc.laz',
+    html: `<span class="tok-prompt">$ </span><span class="tok-cmd">"PointCloud-View.exe"</span> <span class="tok-flag">--info</span> <span class="tok-str">https://.../GKOT_462_100.copc.laz</span>\n<span class="tok-comment">Cloud:         https://.../GKOT_462_100.copc.laz\nFormat:        COPC\nPoints:        16,385,982\nCoordinates:   no coordinate system\nOctree:        streamable octree nodes\nOpened in:     under 1 s</span>`,
     note: 'Works with local files, Potree folders, and remote HTTPS/S3 links without opening a window.'
   },
   stream: {
-    raw: '"PointCloud View.exe" https://example.org/clouds/site.copc.laz',
-    html: `<span class="tok-prompt">$ </span><span class="tok-cmd">"PointCloud View.exe"</span> <span class="tok-str">https://example.org/clouds/site.copc.laz</span>\n<span class="tok-comment"># Streams only the octree nodes in view (up to 32 concurrent HTTP range requests)</span>`,
+    raw: '"PointCloud-View.exe" https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/SI/GURS/CLSS_2023/copc/GKOT_462_100.copc.laz',
+    html: `<span class="tok-prompt">$ </span><span class="tok-cmd">"PointCloud-View.exe"</span> <span class="tok-str">https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/SI/GURS/CLSS_2023/copc/GKOT_462_100.copc.laz</span>\n<span class="tok-comment"># Streams only the octree nodes in view (up to 32 concurrent HTTP range requests)</span>`,
     note: 'Also supports signed S3 and Azure URLs, .vpc files, and Potree 2.0 metadata.json links.'
   },
   build: {
@@ -1457,9 +1458,9 @@ const BENCHMARKS = {
     ccRam: '5,659.9 MB',
     pcvRamPct: 6.8,
     ccRamPct: 100,
-    summary: 'PointCloud View streams only the visible octree nodes directly to the GPU, opening a 90.1M-point COPC tile in 1.12 s using 384.4 MB of RAM — versus 47.83 s and 5.53 GB in CloudCompare.',
+    summary: 'The Dutch AHN4 tile was ready to explore in 1.12 seconds. PointCloud View streamed the visible parts of the tile and used 93.2% less peak RAM than CloudCompare in this test.',
     url: 'https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/NL/AHN/AHN4_2020-2022/copc/C_01CZ1.copc.laz',
-    linkText: 'Get public AHN4 file ↗'
+    linkText: 'Download the AHN4 tile ↗'
   },
   ljubljana: {
     title: 'Ljubljana RGB (16.4M points · COPC)',
@@ -1476,9 +1477,9 @@ const BENCHMARKS = {
     ccRam: '973.4 MB',
     pcvRamPct: 63.9,
     ccRamPct: 100,
-    summary: 'On a 16.4M-point RGB city COPC tile, PointCloud View reaches the first interactive frame in 1.19 s versus 11.13 s in CloudCompare while using 36% less RAM.',
+    summary: 'This colour scan of Ljubljana was interactive in 1.19 seconds. Compare the LAZ and LAS tabs to see how the same points load in different formats.',
     url: 'https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/SI/GURS/CLSS_2023/copc/GKOT_462_100.copc.laz',
-    linkText: 'Get public Ljubljana file ↗'
+    linkText: 'Download the Ljubljana tile ↗'
   },
   laz: {
     title: 'Ljubljana RGB (16.4M points · Plain LAZ)',
@@ -1495,9 +1496,9 @@ const BENCHMARKS = {
     ccRam: '970.1 MB',
     pcvRamPct: 100,
     ccRamPct: 86.7,
-    summary: 'Even without a COPC octree, PointCloud View decodes plain LAZ in parallel across CPU cores — reaching the first frame in 2.41 s versus 10.26 s in CloudCompare.',
+    summary: 'PointCloud View decoded the compressed LAZ file across multiple CPU cores. It opened sooner than CloudCompare and used 149 MB more peak RAM.',
     url: 'https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/SI/GURS/CLSS_2023/copc/GKOT_462_100.copc.laz',
-    linkText: 'Source Ljubljana dataset ↗'
+    linkText: 'Get the original COPC tile ↗'
   },
   las: {
     title: 'Ljubljana RGB (16.4M points · Plain LAS)',
@@ -1514,28 +1515,28 @@ const BENCHMARKS = {
     ccRam: '968.7 MB',
     pcvRamPct: 100,
     ccRamPct: 87.4,
-    summary: 'PointCloud View reads uncompressed LAS 1.4 in parallel chunks, opening all 16.4M RGB points in just 0.74 s versus 3.75 s in CloudCompare.',
+    summary: 'The uncompressed LAS file opened in 0.74 seconds, the shortest time for this scan. It occupied 593.8 MB on disk, nearly four times the size of the COPC file.',
     url: 'https://open-lidar-data.s3.eu-central-1.amazonaws.com/data/SI/GURS/CLSS_2023/copc/GKOT_462_100.copc.laz',
-    linkText: 'Source Ljubljana dataset ↗'
+    linkText: 'Get the original COPC tile ↗'
   },
   remote: {
     title: 'Colorado I-70A (1.64B points · HTTPS)',
-    file: 'I70A.copc.laz · remote AWS S3 · zero download',
-    badge: '0.78 s stream',
+    file: 'I70A.copc.laz · AWS S3 · streamed over HTTPS',
+    badge: 'Remote test',
     ramNote: '255.5 MB RAM',
     pcvTime: '0.78 s',
-    ccTime: 'N/A (full file)',
-    pcvTimePct: 4.0,
+    ccTime: '—',
+    pcvTimePct: 100,
     ccTimePct: 0,
     pcvRamShort: '256 MB',
-    ccRamShort: 'Full download',
+    ccRamShort: '—',
     pcvRam: '255.5 MB',
     ccRam: '—',
-    pcvRamPct: 12.0,
+    pcvRamPct: 100,
     ccRamPct: 0,
-    summary: 'PointCloud View opens a 1.64-billion-point COPC straight from HTTPS using HTTP range requests — first frame in 0.78 s and only 255.5 MB RAM, with nothing downloaded first.',
+    summary: 'This remote COPC file contains 1.64 billion points. PointCloud View requested just the parts needed for the first view over HTTPS. This run has no CloudCompare timing. Network speed affects the result.',
     url: 'https://arpa-i-insights.s3.us-west-2.amazonaws.com/lidar/v1/data/I70A/Dissemination/L3_unified_copc/I70A.copc.laz',
-    linkText: 'Open public I-70A link ↗'
+    linkText: 'View the I-70A source file ↗'
   }
 };
 
@@ -1563,12 +1564,69 @@ function showBenchmark(key) {
   link.href = b.url;
   link.textContent = b.linkText;
 }
-all('#benchTabs button').forEach(btn => btn.onclick = () => showBenchmark(btn.dataset.bench));
+all('#benchTabs button').forEach(btn => btn.onclick = () => {
+  const key = btn.dataset.bench;
+  showBenchmark(key);
+  const format = Object.keys(VIDEOS).find(k => VIDEOS[k].bench === key);
+  if (format) selectVideo(format);
+});
+all('[data-result]').forEach(a => a.addEventListener('click', () => showBenchmark(a.dataset.result)));
 
 syncTheme();
-showBenchmark('ahn4');
+showBenchmark('ljubljana');
 renderPaletteGallery();
 renderCli('open');
 selectSpot('overview');
 renderSlide(0, true);
-requestAnimationFrame(animateLoop);
+const demoFold = el('under-the-hood');
+let demoAnimation = 0;
+function toggleDemos() {
+  cancelAnimationFrame(demoAnimation);
+  if (demoFold.open) {
+    lastFrameTime = 0;
+    renderCanvasFrame();
+    demoAnimation = requestAnimationFrame(animateLoop);
+  }
+}
+demoFold.addEventListener('toggle', toggleDemos);
+if (location.hash === '#under-the-hood') demoFold.open = true;
+if (demoFold.open) toggleDemos();
+
+/* The short, silent start-screen film plays once when in view. */
+const film = el('welcomeVideo');
+const control = el('playWelcome');
+function playFilm() {
+  film.play().catch(() => { control.textContent = 'Play clip'; });
+}
+film.addEventListener('play', () => { control.textContent = 'Pause'; });
+film.addEventListener('pause', () => { control.textContent = film.ended ? 'Replay' : 'Resume'; });
+film.addEventListener('ended', () => { control.textContent = 'Replay'; });
+let filmObserver;
+control.addEventListener('click', () => {
+  if (filmObserver) filmObserver.disconnect();
+  if (!film.paused) film.pause();
+  else playFilm();
+});
+if (!reducedMotion() && 'IntersectionObserver' in window) {
+  filmObserver = new IntersectionObserver(entries => {
+    if (entries.some(entry => entry.intersectionRatio >= 0.6)) {
+      filmObserver.disconnect();
+      playFilm();
+    }
+  }, { threshold: 0.6 });
+  filmObserver.observe(film);
+}
+el('copyCloudLink').addEventListener('click', async () => {
+  const box = el('sampleUrl');
+  const message = el('copyStatus');
+  try {
+    await navigator.clipboard.writeText(box.value);
+    box.hidden = true;
+    message.textContent = 'Link copied';
+  } catch {
+    box.hidden = false;
+    box.focus();
+    box.select();
+    message.textContent = 'Press Ctrl+C to copy the selected link.';
+  }
+});
